@@ -1,0 +1,5 @@
+interface:
+  display_name: "Codzee: automatic reviews"
+  short_description: "Follows your automatic review setting"
+policy:
+  allow_implicit_invocation: true
