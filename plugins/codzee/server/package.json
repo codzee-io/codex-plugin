@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "MCP server that reviews local changes for Codex, with Codex or Codzee.io",
+  "description": "MCP server that reviews local changes from Codex on Codzee.io",
   "scripts": {
     "build": "esbuild src/index.js src/hook.js --bundle --platform=node --format=esm --target=node18 --outdir=dist --banner:js=\"import { createRequire } from 'module'; const require = createRequire(import.meta.url);\"",
     "test": "node --test",

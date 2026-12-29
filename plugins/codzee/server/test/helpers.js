@@ -46,42 +46,6 @@ export function startBranch(root) {
   git(root, "switch", "-q", "-c", "feature");
 }
 
-/** A stand-in `codex` executable: a Node script with the given body. */
-export function fakeCodex(t, body) {
-  const dir = tempDir(t, "codzee-codex-");
-  const file = path.join(dir, "codex");
-  fs.writeFileSync(file, `#!${process.execPath}\n${body}\n`, { mode: 0o755 });
-  return { dir, file };
-}
-
-/** The body of a fake `codex app-server` that gives `result` as the answer to account/read. */
-export const answering = (result, { before = "", raw } = {}) => `
-if (process.argv.slice(2).join(" ") !== "app-server") process.exit(2);
-const say = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
-let ready = false;
-require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
-  const m = JSON.parse(line);
-  if (m.method === "initialize") return say({ id: m.id, result: { userAgent: "x" } });
-  if (m.method === "initialized") { ready = true; return; }
-  if (m.method !== "account/read" || !ready) return say({ id: m.id, error: { code: -32600, message: "bad request" } });
-  if (m.params.refreshToken !== false) return say({ id: m.id, error: { code: -32600, message: "no refresh" } });
-  ${before}
-  ${raw === undefined ? `say({ id: m.id, result: ${JSON.stringify(result ?? null)} });` : `process.stdout.write(${JSON.stringify(raw)} + "\\n");`}
-}).on("close", () => process.exit(0));`;
-
-export const PRIVATE = {
-  email: "someone@private.example",
-  workspaceName: "Very Private Org",
-  userId: "user-0f0f-private-id",
-};
-
-/** What account/read answers for a ChatGPT login, private details included. */
-export const chatgpt = (planType, more = {}) => ({
-  account: { type: "chatgpt", email: PRIVATE.email, planType, workspaceName: PRIVATE.workspaceName, ...more },
-  userId: PRIVATE.userId,
-  requiresOpenaiAuth: true,
-});
-
 export const TOKEN = `czed_${"a".repeat(43)}`;
 const ME = { workspace: "Acme", login: "dev", limit: 20, used: 6, left: 14, resetsAt: "2027-01-01T00:00:00.000Z" };
 
@@ -113,18 +77,17 @@ export const filesIn = (dir) =>
   });
 
 /** Starts the built server as Codex does: from the plugin's folder, with few variables. */
-export async function startServer(t, { codex = answering(chatgpt("go")), answers, signedIn = false } = {}) {
+export async function startServer(t, { answers, signedIn = false } = {}) {
   const codzee = await fakeCodzee(t, answers);
   const home = tempDir(t, "codzee-home-");
   if (signedIn) fs.writeFileSync(path.join(home, "token"), TOKEN);
-  const { dir } = fakeCodex(t, codex);
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: ["./server/dist/index.js"],
     cwd: PLUGIN,
     stderr: "pipe",
     env: {
-      PATH: `${dir}${path.delimiter}${process.env.PATH}`,
+      PATH: process.env.PATH,
       CODZEE_HOME: home, CODZEE_API_URL: codzee.url, CODZEE_WEB_URL: codzee.url, CODZEE_OPEN_BROWSER: "0",
     },
   });

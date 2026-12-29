@@ -35,12 +35,10 @@ function getToken() {
   }
 }
 var settingsFile = () => path.join(HOME, "settings.json");
-var ENGINES = ["auto", "codex", "codzee"];
 var isBoolean = (v) => typeof v === "boolean";
 var OPTIONS = {
   autoReview: { fallback: false, valid: isBoolean },
-  reviewOnFinish: { fallback: false, valid: isBoolean },
-  engine: { fallback: "auto", valid: (v) => ENGINES.includes(v) }
+  reviewOnFinish: { fallback: false, valid: isBoolean }
 };
 function readSettings() {
   const s = readJSON(settingsFile(), {});

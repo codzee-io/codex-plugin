@@ -57,12 +57,10 @@ export function clearToken() {
 // Each option can be set for one repository or for all repositories.
 // A repository's own value wins; otherwise the all-repositories value; otherwise the default.
 const settingsFile = () => path.join(HOME, "settings.json");
-export const ENGINES = ["auto", "codex", "codzee"];
 const isBoolean = (v) => typeof v === "boolean";
 const OPTIONS = {
   autoReview: { fallback: false, valid: isBoolean },
   reviewOnFinish: { fallback: false, valid: isBoolean },
-  engine: { fallback: "auto", valid: (v) => ENGINES.includes(v) },
 };
 
 function readSettings() {

@@ -68,15 +68,6 @@ test("a change made by a shell command and committed is reviewed with its commit
   assert.equal(s.codzee.started()[0].body.scope, "all");
 });
 
-test("the engine setting doesn't matter: review on finish always uses Codzee", async (t) => {
-  const s = await setup(t, { on: { reviewOnFinish: true, engine: "codex" }, review: done([]) });
-  await s.run("prompt");
-  s.edit("two!");
-  await s.patch();
-  await s.run("stop");
-  assert.equal(s.codzee.started().length, 1);
-});
-
 const quiet = {
   "off, which is the default": [{ on: {} }, (s) => s.patch()],
   "not signed in": [{ signedIn: false }, (s) => s.patch()],

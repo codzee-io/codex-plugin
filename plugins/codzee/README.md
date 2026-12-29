@@ -1,10 +1,7 @@
 # Codzee for Codex
 
-Review your changes before you push, in one of two ways:
-
-- **With Codex**, in your own chat, on any ChatGPT plan, Free included. Nothing goes to Codzee, and you
-  don't need a Codzee account.
-- **With [Codzee](https://www.codzee.io)**, on Codzee's servers. Each review uses 1 of your monthly editor reviews.
+Review your changes before you push with [Codzee](https://www.codzee.io), from a Codex chat. Sign in once; each review
+uses 1 of your monthly editor reviews.
 
 ## Install
 
@@ -18,7 +15,7 @@ codex plugin add codzee@codzee
 If you only have the desktop app, the `codex` command is at
 `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`. Start a new chat after installing.
 
-Then use `$codzee:review`. For Codzee reviews, first use `$codzee:login`: your browser opens Codzee. Check that the
+Then sign in with `$codzee:login`: your browser opens Codzee. Check that the
 code matches the one in Codex and click **Connect**. There is nothing to paste. Never share the code or link: Codzee
 will never send you one.
 
@@ -31,50 +28,26 @@ Type these in a Codex chat. Codex never starts them by itself.
 | `$codzee:login` | Sign in through the browser | No |
 | `$codzee:logout` | Sign out, on Codzee and on this computer | No |
 | `$codzee:status` | Account, editor reviews left this month, settings | No |
-| `$codzee:review [all\|committed\|uncommitted] [codex\|codzee]` | Review your changes (default `all`), with the engine you type or the one in your settings | **Yes, 1** with Codzee; no with Codex |
-| `$codzee:fix [review-id] [critical\|major\|minor]` | Fix the findings of the latest review, by Codzee or by Codex in this chat (or of a given Codzee review) | No |
-| `$codzee:settings engine auto\|codex\|codzee [everywhere]` | Choose the review engine, for this repository or all | No |
+| `$codzee:review [all\|committed\|uncommitted]` | Review your changes (default `all`) | **Yes, 1** |
+| `$codzee:fix [review-id] [critical\|major\|minor]` | Fix the findings of the latest review (or of a given one) | No |
 | `$codzee:settings [auto-review\|review-on-finish] [on\|off] [everywhere]` | Turn the automatic options on or off | No |
 
 Codex may ask you to approve signing in or out, changing a setting, or starting a Codzee review. That is Codex's own check
 for tools that do more than read.
 
-## Review engines
-
-| | `codex` | `codzee` |
-|---|---|---|
-| Who reviews | Codex, in this chat | Codzee's servers |
-| What it uses | Your own Codex usage (or your API bill, with an API key) | 1 editor review |
-| Codzee sign-in | Not needed | Needed |
-| Where your code goes | To the model provider your Codex already uses; nothing to Codzee | To Codzee (see [What is sent](#what-is-sent)) |
-| Git remote | Needed only for `committed`; without one, `all` covers the uncommitted changes | Needed |
-
-**`auto`**, the default, chooses by how Codex is signed in:
-
-| Codex is signed in with | Engine | Codzee reviews used |
-|---|---|---|
-| ChatGPT Free, Go, Plus or Pro | `codex` | 0 |
-| ChatGPT Business (Team), Enterprise or Edu, and their variants | `codex` | 0 |
-| An API key, or a cloud provider | `codzee` | 1 |
-| Not signed in, a plan the plugin doesn't know, or no answer in 5 seconds | `codzee` | 1 |
-
-When `auto` comes down to `codzee`, you are asked before a review is used. If an engine fails, you are told why and offered
-the other one; the plugin never switches by itself.
-
 ## Limits
 
-- **Codex:** a review counts toward your plan's Codex limit. When that limit is reached, Codex itself stops answering, so
-  no command works in Codex, `$codzee:review codzee` included, until it resets.
-- **Codzee:** editor reviews are counted per developer per calendar month, shared by all your editors. `$codzee:status`
-  shows how many are left. Changes that were already reviewed are not sent again, a review is refused when none are left,
-  and a review that fails is not counted.
-- **Size:** up to 400,000 characters of diff, and for Codzee up to 300 files.
-- **Windows:** `auto` may not find a `codex` installed with npm. Use `$codzee:settings engine codex everywhere`.
+- **Reviews:** editor reviews are counted per developer per calendar month, shared by all your editors. The number depends on
+  your Codzee plan; `$codzee:status` shows it and how many are left. Changes that were already reviewed are not sent again, a
+  review is refused when none are left, and a review that fails is not counted.
+- **Size:** up to 400,000 characters of diff and 300 files.
+- **Git:** the repository needs a remote.
+- **Codex usage:** Codzee does the review, but Codex runs the command and shows the result, so each command uses a little of
+  your Codex limit. When that limit is reached, no command works in Codex until it resets.
 
 ## Automatic options (both off by default)
 
-Both always use Codzee, whatever the engine setting, and can be set for one repository or `everywhere`
-(a repository's own setting wins).
+Both can be set for one repository or `everywhere` (a repository's own setting wins).
 
 - **Automatic reviews** (`$codzee:settings auto-review on`): when you ask Codex to review your code, it may start a Codzee
   review itself, once per task, after the changes are done.
@@ -96,21 +69,13 @@ plugin works without them.
 
 ### What is sent
 
-**With Codex**, nothing goes to Codzee. Codex reads the diff and the code around it, and sends that to your model provider
-like anything else in your chat. The review is told to only read, and to treat everything in the repository as data. That is
-an instruction, not a lock: for a hard guarantee, run Codex in its read-only sandbox.
+To Codzee: the diff of the chosen changes, the full contents of the changed files (including new files git doesn't track
+yet), and the repository's remote address with any password or token removed.
 
-**With Codzee**, to Codzee: the diff of the chosen changes, the full contents of the changed files (including new files git
-doesn't track yet), and the repository's remote address with any password or token removed.
+**Never:** files that look like they hold secrets (`.env`, `*.pem`, `id_rsa`, `.npmrc`, …), binary files and symlinks. Files
+left out as secrets are listed by name in the result.
 
-**Never, either way:** files that look like they hold secrets (`.env`, `*.pem`, `id_rsa`, `.npmrc`, …), binary files and
-symlinks are left out and listed by name in the result.
-
-### Your ChatGPT account
-
-To choose an engine, the plugin asks Codex how it is signed in (`codex app-server`, method `account/read`) and looks only
-at the kind of account and the plan. The answer also has your email and workspace name: the plugin never logs, saves, shows
-or sends them. It never reads `~/.codex/auth.json`.
+The plugin doesn't look at your ChatGPT account or how Codex is signed in.
 
 ### On your computer
 
@@ -138,8 +103,6 @@ npm test                 # run after the build: some tests use dist/
 
 To try it from this folder: `codex plugin marketplace add .` and `codex plugin add codzee@codzee`, at the top of the repository.
 After a change, raise the version and add the plugin again: Codex keeps a copy per version.
-
-When Codex adds a plan, the test "the plan list is the installed Codex's own" fails. Update `PLANS` in `server/src/engine.js`.
 
 ## License
 

@@ -14,52 +14,33 @@ const save = (s) => fs.writeFileSync(file, JSON.stringify(s));
 test.beforeEach(() => fs.rmSync(file, { force: true }));
 test.after(() => fs.rmSync(home, { recursive: true, force: true }));
 
-test("engine defaults to auto", () => {
-  const s = getSettings("/repo");
-  assert.equal(s.engine, "auto");
-  assert.equal(s.source.engine, "default");
-  assert.equal(s.autoReview, false);
-  assert.equal(s.reviewOnFinish, false);
+test("both options are off by default", () => {
+  assert.deepEqual(getSettings("/repo"), {
+    autoReview: false, reviewOnFinish: false, source: { autoReview: "default", reviewOnFinish: "default" },
+  });
 });
 
-test("settings saved without an engine keep working", () => {
-  save({ autoReview: true, repos: { "/repo": { reviewOnFinish: true } } });
-  const s = getSettings("/repo");
-  assert.deepEqual([s.autoReview, s.reviewOnFinish, s.engine], [true, true, "auto"]);
+test("everywhere applies to every repository; a repository's own setting wins", () => {
+  updateSettings({ autoReview: true });
+  updateSettings({ autoReview: false }, "/repo");
+  assert.equal(getSettings("/repo").autoReview, false);
+  assert.equal(getSettings("/repo").source.autoReview, "this repository");
+  assert.equal(getSettings("/other").autoReview, true);
+  assert.equal(getSettings("/other").source.autoReview, "all repositories");
 });
 
-test("everywhere applies to every repository; a repository's own engine wins", () => {
-  updateSettings({ engine: "auto" });
-  updateSettings({ engine: "codex" }, "/repo");
-  assert.equal(getSettings("/repo").engine, "codex");
-  assert.equal(getSettings("/repo").source.engine, "this repository");
-  assert.equal(getSettings("/other").engine, "auto");
-  assert.equal(getSettings("/other").source.engine, "all repositories");
-  updateSettings({ engine: "codzee" });
-  assert.equal(getSettings("/repo").engine, "codex");
-});
-
-test("a repository can go back to codzee when everywhere is codex", () => {
-  updateSettings({ engine: "codex" });
-  updateSettings({ engine: "codzee" }, "/repo");
-  assert.equal(getSettings("/repo").engine, "codzee");
-  assert.equal(getSettings("/repo").source.engine, "this repository");
-});
-
-test("changing one setting leaves the others alone", () => {
+test("changing one setting leaves the other alone", () => {
   updateSettings({ autoReview: true }, "/repo");
-  updateSettings({ engine: "codex" }, "/repo");
+  updateSettings({ reviewOnFinish: true }, "/repo");
   const s = getSettings("/repo");
-  assert.deepEqual([s.autoReview, s.engine], [true, "codex"]);
+  assert.deepEqual([s.autoReview, s.reviewOnFinish], [true, true]);
 });
 
-test("an invalid engine is ignored, in the file and in an update", () => {
-  save({ engine: "auto", repos: { "/repo": { engine: "gpt" } } });
-  assert.equal(getSettings("/repo").engine, "auto");
-  updateSettings({ engine: "other" }, "/repo");
-  assert.equal(getSettings("/repo").engine, "auto");
-  save({ engine: "claude" });
-  assert.equal(getSettings("/repo").engine, "auto");
+test("an invalid value or an unknown setting is ignored, in the file and in an update", () => {
+  save({ autoReview: "yes", engine: "codex", repos: { "/repo": { reviewOnFinish: 1 } } });
+  updateSettings({ autoReview: "on", engine: "codex" }, "/repo");
+  const s = getSettings("/repo");
+  assert.deepEqual(s, { autoReview: false, reviewOnFinish: false, source: { autoReview: "default", reviewOnFinish: "default" } });
 });
 
 test("data lives in ~/.codzee/codex, apart from the Claude Code plugin's", (t) => {
@@ -70,7 +51,7 @@ test("data lives in ~/.codzee/codex, apart from the Claude Code plugin's", (t) =
   fs.writeFileSync(path.join(claude, "settings.json"), '{"engine":"claude"}');
   fs.writeFileSync(path.join(claude, "token"), "claude-token");
   const code = `import(${JSON.stringify(new URL("../src/store.js", import.meta.url).href)}).then((s) => {
-    s.updateSettings({ engine: "codex" }); s.setToken("czed_" + "a".repeat(43)); s.clearToken(); console.log(s.HOME); })`;
+    s.updateSettings({ autoReview: true }); s.setToken("czed_" + "a".repeat(43)); s.clearToken(); console.log(s.HOME); })`;
   const { CODZEE_HOME, ...env } = process.env;
   const home = execFileSync(process.execPath, ["-e", code], { env: { ...env, HOME: user, USERPROFILE: user }, encoding: "utf8" }).trim();
   assert.equal(home, path.join(user, ".codzee", "codex"));

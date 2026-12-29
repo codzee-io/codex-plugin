@@ -1,6 +1,6 @@
 interface:
   display_name: "Codzee: review"
-  short_description: "Review your changes with Codex or Codzee"
+  short_description: "Review your changes (uses 1 review)"
   default_prompt: "Use $codzee:review to review my changes."
 policy:
   allow_implicit_invocation: false

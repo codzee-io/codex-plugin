@@ -56,7 +56,7 @@ test("signing out ends the sign-in on Codzee and here", async (t) => {
 
 test("a repository path is required: the server runs in the plugin's own folder", async (t) => {
   const s = await startServer(t, { signedIn: true });
-  for (const name of ["status", "get_settings", "update_settings", "review_changes", "local_changes", "get_review"]) {
+  for (const name of ["status", "get_settings", "update_settings", "review_changes", "get_review"]) {
     assert.equal((await s.call(name, {})).error, true, name);
     const r = await s.call(name, { path: ".", trigger: "user" });
     assert.equal(r.error, true, name);
@@ -119,19 +119,23 @@ test("tools that only read say so; Codex asks before the others", async (t) => {
   const s = await startServer(t);
   const { tools } = await s.client.listTools();
   const readOnly = tools.filter((x) => x.annotations?.readOnlyHint).map((x) => x.name).sort();
-  assert.deepEqual(readOnly, ["get_review", "get_settings", "local_changes", "status"]);
+  assert.deepEqual(readOnly, ["get_review", "get_settings", "status"]);
   assert.deepEqual(tools.map((x) => x.name).sort(), [
-    "get_review", "get_settings", "local_changes", "review_changes", "sign_in", "sign_out", "status", "update_settings", "wait_for_sign_in",
+    "get_review", "get_settings", "review_changes", "sign_in", "sign_out", "status", "update_settings", "wait_for_sign_in",
   ]);
 });
 
-test("a very long list of changed files is shortened, and the diff still fits", async (t) => {
+test("not signed in: a review sends nothing and says how to sign in; status and settings still work", async (t) => {
   const s = await startServer(t);
-  const root = makeRepo(t);
-  for (let i = 0; i < 700; i++) write(root, `some/long/folder/name/for/this/test/file-number-${i}.txt`, "x\n");
-  git(root, "status");
-  const r = await s.call("local_changes", { path: root, scope: "uncommitted" });
-  assert.equal(r.error, false);
-  assert.ok(Buffer.byteLength(JSON.stringify(r.text)) < 40_000);
-  assert.equal(r.json().file_count, 700);
+  const root = changedRepo(t);
+  const r = await s.call("review_changes", { path: root, trigger: "user" });
+  assert.equal(r.error, true);
+  assert.match(r.text[0], /\$codzee:login/);
+  const status = (await s.call("status", { path: root })).json();
+  assert.equal(status.signed_in, false);
+  assert.match(status.next_step, /\$codzee:login/);
+  const settings = (await s.call("get_settings", { path: root })).json();
+  assert.deepEqual(Object.keys(settings), ["repository", "autoReview", "reviewOnFinish", "set_for"]);
+  assert.deepEqual(settings.set_for, { autoReview: "default", reviewOnFinish: "default" });
+  assert.deepEqual(s.codzee.requests, []);
 });

@@ -1,7 +1,7 @@
 {
   "name": "codzee",
   "version": "1.0.0",
-  "description": "Review your code changes with your own Codex usage, or with Codzee.io",
+  "description": "Review your code changes with Codzee.io before you push",
   "author": { "name": "Codzee", "url": "https://codzee.io" },
   "homepage": "https://codzee.io",
   "repository": "https://github.com/codzee-io/codex-plugin",
@@ -13,7 +13,7 @@
   "interface": {
     "displayName": "Codzee",
     "shortDescription": "Review code before you push",
-    "longDescription": "Find bugs, security holes and data loss in your local changes before you push. Review them in your own Codex session on any ChatGPT plan, or with Codzee's servers.",
+    "longDescription": "Find bugs, security holes and data loss in your local changes before you push. Sign in to Codzee once, then review with a command. Each review uses one of your monthly editor reviews.",
     "developerName": "Codzee",
     "category": "Developer Tools",
     "capabilities": ["Interactive", "Read", "Write"],

@@ -47,7 +47,7 @@ test("the MCP server is started by a path relative to the plugin", () => {
   assert.deepEqual(codzee.args, ["./server/dist/index.js"]);
   assert.ok(fs.existsSync(path.join(PLUGIN, codzee.args[0])));
   // Codex passes on only the variables named here.
-  assert.ok(codzee.env_vars.includes("CODEX_HOME"));
+  assert.deepEqual(codzee.env_vars, ["CODZEE_HOME", "CODZEE_API_URL", "CODZEE_WEB_URL", "CODZEE_OPEN_BROWSER"]);
   // Tool calls wait up to 4 minutes for a review.
   assert.ok(codzee.tool_timeout_sec > 240);
   // Nothing that spends a review or changes a setting is approved in advance.
@@ -83,4 +83,15 @@ test("no Claude wording is left in what Codex or the user reads", () => {
     const text = read(PLUGIN, f).replace(/^const NAMES_OTHER_APP.*$/m, "");
     assert.doesNotMatch(text, /claude|\/codzee:/i, f);
   }
+});
+
+test("reviews are Codzee's only: no engine to choose, and signing in comes first", () => {
+  const files = [".codex-plugin/plugin.json", "README.md", "../../README.md", "server/package.json"];
+  for (const s of SKILLS) files.push(`skills/${s}/SKILL.md`, `skills/${s}/agents/openai.yaml`);
+  for (const f of fs.readdirSync(path.join(PLUGIN, "server/src"))) files.push(`server/src/${f}`);
+  for (const f of files) {
+    assert.doesNotMatch(read(PLUGIN, f), /\bengines?\b|local_changes|app-server|account\/read|review by codex|codex review|with codex\b(?! in)/i, f);
+  }
+  assert.ok(!fs.existsSync(path.join(PLUGIN, "skills/review/references")));
+  assert.match(read(PLUGIN, "skills/review/SKILL.md"), /\$codzee:login/);
 });
