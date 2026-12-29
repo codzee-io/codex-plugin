@@ -1,0 +1,6 @@
+interface:
+  display_name: "Codzee: sign out"
+  short_description: "Sign out of Codzee on this computer"
+  default_prompt: "Use $codzee:logout to sign out of Codzee."
+policy:
+  allow_implicit_invocation: false

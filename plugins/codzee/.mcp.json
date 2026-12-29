@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "codzee": {
+      "command": "node",
+      "args": ["./server/dist/index.js"],
+      "cwd": ".",
+      "env_vars": ["CODEX_HOME", "CODZEE_HOME", "CODZEE_API_URL", "CODZEE_WEB_URL", "CODZEE_OPEN_BROWSER"],
+      "startup_timeout_sec": 20,
+      "tool_timeout_sec": 300,
+      "tools": {
+        "wait_for_sign_in": { "approval_mode": "approve" }
+      }
+    }
+  }
+}

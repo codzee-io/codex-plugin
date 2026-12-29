@@ -1,0 +1,19 @@
+{
+  "name": "codzee-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "MCP server that reviews local changes for Codex, with Codex or Codzee.io",
+  "scripts": {
+    "build": "esbuild src/index.js src/hook.js --bundle --platform=node --format=esm --target=node18 --outdir=dist --banner:js=\"import { createRequire } from 'module'; const require = createRequire(import.meta.url);\"",
+    "test": "node --test",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.20.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

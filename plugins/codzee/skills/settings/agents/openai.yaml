@@ -1,0 +1,6 @@
+interface:
+  display_name: "Codzee: settings"
+  short_description: "Choose the engine and automatic options"
+  default_prompt: "Use $codzee:settings to show my Codzee settings."
+policy:
+  allow_implicit_invocation: false

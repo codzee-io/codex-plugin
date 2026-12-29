@@ -1,0 +1,6 @@
+interface:
+  display_name: "Codzee: sign in"
+  short_description: "Sign in to Codzee in your browser"
+  default_prompt: "Use $codzee:login to sign in to Codzee."
+policy:
+  allow_implicit_invocation: false

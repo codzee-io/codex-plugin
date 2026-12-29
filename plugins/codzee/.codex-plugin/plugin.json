@@ -1,0 +1,27 @@
+{
+  "name": "codzee",
+  "version": "1.0.0",
+  "description": "Review your code changes with your own Codex usage, or with Codzee.io",
+  "author": { "name": "Codzee", "url": "https://codzee.io" },
+  "homepage": "https://codzee.io",
+  "repository": "https://github.com/codzee-io/codex-plugin",
+  "license": "MIT",
+  "keywords": ["code-review", "quality", "security", "codzee"],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "hooks": "./hooks/hooks.json",
+  "interface": {
+    "displayName": "Codzee",
+    "shortDescription": "Review code before you push",
+    "longDescription": "Find bugs, security holes and data loss in your local changes before you push. Review them in your own Codex session on any ChatGPT plan, or with Codzee's servers.",
+    "developerName": "Codzee",
+    "category": "Developer Tools",
+    "capabilities": ["Interactive", "Read", "Write"],
+    "websiteURL": "https://www.codzee.io",
+    "privacyPolicyURL": "https://www.codzee.io/privacy",
+    "termsOfServiceURL": "https://www.codzee.io/terms",
+    "defaultPrompt": ["Use $codzee:review to review my changes", "Use $codzee:status to show my Codzee settings"],
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png"
+  }
+}

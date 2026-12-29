@@ -1,0 +1,6 @@
+interface:
+  display_name: "Codzee: status"
+  short_description: "Your account, reviews left and settings"
+  default_prompt: "Use $codzee:status to show my Codzee status."
+policy:
+  allow_implicit_invocation: false
