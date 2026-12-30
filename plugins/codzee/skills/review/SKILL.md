@@ -13,6 +13,14 @@ Do not change any file in this skill. `path` is always the absolute path of the 
    - If it says the review is still running, call `get_review` until it is done.
    - If it says the user isn't signed in, tell them to sign in with `$codzee:login` first, then run
      `$codzee:review` again, and stop. Don't start the sign-in yourself.
+   - If Codex itself blocks the call (for example "This action was rejected due to unacceptable risk"), nothing was
+     sent and no review was used. Say so, and give Codex's reason. Then say what the review would send to Codzee
+     (codzee.io): the changes in that `scope`, the full contents of the changed files, and the repository address
+     without any password; files that look like secrets are left out. List the changed files (`git status --short`,
+     and for commits `git diff --name-only` against the default branch). Ask "Do you approve sending this to Codzee
+     for this review?" and wait. Only after a clear yes, call `review_changes` once more with the same arguments.
+     Never claim an approval the user didn't give, and don't send the changes another way. If it is blocked again,
+     show the reason and stop.
    - If it reports another error (no reviews left, nothing to review), show it and stop.
      Don't review the changes yourself instead.
 2. Check each finding against the actual code: read the lines it points at and drop

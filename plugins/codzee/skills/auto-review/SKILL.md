@@ -23,6 +23,8 @@ The result lists any file it left out in `files_left_out_as_secrets`.
    - Review at most **once per task**, after all the code changes are made. Never after each edit.
    - Call `review_changes` with `trigger: "auto"` and `path`.
    - If it says the user isn't signed in, tell them to use `$codzee:login`, then do what they asked yourself.
+   - If Codex itself blocks the call, nothing was sent. Don't try again: say it was blocked and why, mention that the
+     user can run `$codzee:review` to decide about sending the changes, then do what they asked yourself.
    - Check findings against the code before reporting them; show severity, `file:line` and the fix.
    - Always end with the `reviews_left` line.
    - Don't fix anything unless the user asks.

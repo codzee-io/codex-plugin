@@ -24,4 +24,4 @@ export const WEB_URL = safeOrigin(process.env.CODZEE_WEB_URL, DEFAULT_WEB);
 
 export const CLIENT = "codex";
 export const CLIENT_NAME = "Codex";
-export const VERSION = "1.0.2";
+export const VERSION = "1.0.3";
