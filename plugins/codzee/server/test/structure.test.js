@@ -95,3 +95,11 @@ test("reviews are Codzee's only: no engine to choose, and signing in comes first
   assert.ok(!fs.existsSync(path.join(PLUGIN, "skills/review/references")));
   assert.match(read(PLUGIN, "skills/review/SKILL.md"), /\$codzee:login/);
 });
+
+test("fix: when every finding is below the level, they are listed and the user is asked, not told all is well", () => {
+  const skill = read(PLUGIN, "skills/fix/SKILL.md");
+  assert.match(skill, /no severity was given[^]*only minor findings/i);
+  assert.match(skill, /list (them|each)[^]*`file:line`/i);
+  assert.match(skill, /Fix these too\?/);
+  assert.match(skill, /wait for (the|their) answer/i);
+});
