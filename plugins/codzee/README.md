@@ -31,7 +31,7 @@ In the Codex CLI, type these in a chat. In the ChatGPT desktop app, start typing
 | `$codzee:logout` | Sign out, on Codzee and on this computer | No |
 | `$codzee:status` | Account, editor reviews left this month, settings | No |
 | `$codzee:review [all\|committed\|uncommitted]` | Review your changes (default `all`) | **Yes, 1** |
-| `$codzee:fix [review-id] [critical\|major\|minor]` | Fix the findings of the latest review (or of a given one) | No |
+| `$codzee:fix [review-id] [critical\|major\|minor]` | Fix the critical and major findings of the latest review (or of a given one). If there are only minor ones, it lists them and asks first | No |
 | `$codzee:settings [auto-review\|review-on-finish] [on\|off] [everywhere]` | Turn the automatic options on or off | No |
 
 Codex may ask you to approve signing in or out, changing a setting, or starting a Codzee review. That is Codex's own check

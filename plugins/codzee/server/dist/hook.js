@@ -427,7 +427,7 @@ function safeOrigin(value, fallback) {
 var API_URL = safeOrigin(process.env.CODZEE_API_URL, DEFAULT_API);
 var WEB_URL = safeOrigin(process.env.CODZEE_WEB_URL, DEFAULT_WEB);
 var CLIENT = "codex";
-var VERSION = "1.0.0";
+var VERSION = "1.0.1";
 
 // src/api.js
 var NOT_SIGNED_IN = "Not signed in to Codzee. Run $codzee:login to sign in.";
