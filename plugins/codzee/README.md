@@ -13,7 +13,8 @@ codex plugin add codzee@codzee
 ```
 
 If you only have the desktop app, the `codex` command is at
-`/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`. Start a new chat after installing.
+`/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`. Instead of the second command, you can
+type `/plugins` in the Codex CLI and install Codzee there. Start a new chat after installing.
 
 Then sign in with `$codzee:login`: your browser opens Codzee. Check that the
 code matches the one in Codex and click **Connect**. There is nothing to paste. Never share the code or link: Codzee
@@ -21,7 +22,8 @@ will never send you one.
 
 ## Commands
 
-Type these in a Codex chat. Codex never starts them by itself.
+In the Codex CLI, type these in a chat. In the ChatGPT desktop app, start typing and pick the command from the list (or type
+`@Codzee`). Codex never starts them by itself.
 
 | Command | What it does | Uses a Codzee review? |
 |---|---|---|
