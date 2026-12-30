@@ -103,3 +103,15 @@ test("fix: when every finding is below the level, they are listed and the user i
   assert.match(skill, /Fix these too\?/);
   assert.match(skill, /wait for (the|their) answer/i);
 });
+
+test("fix: Codex checks its own fixes, looks for the same fault nearby, runs the tests and says when to stop", () => {
+  const skill = read(PLUGIN, "skills/fix/SKILL.md");
+  assert.match(skill, /smallest correct fix/);
+  assert.match(skill, /same function/);
+  assert.match(skill, /Check your own changes/);
+  assert.match(skill, /only once/);
+  assert.match(skill, /project's own tests/);
+  assert.match(skill, /don't need another review/);
+  // The review skill must not send people round in circles either.
+  assert.match(read(PLUGIN, "skills/review/SKILL.md"), /only minor findings[^]*optional/);
+});
