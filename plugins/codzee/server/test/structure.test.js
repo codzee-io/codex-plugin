@@ -115,3 +115,13 @@ test("fix: Codex checks its own fixes, looks for the same fault nearby, runs the
   // The review skill must not send people round in circles either.
   assert.match(read(PLUGIN, "skills/review/SKILL.md"), /only minor findings[^]*optional/);
 });
+
+test("review: when Codex blocks sending the changes, the user is told what would be sent and asked", () => {
+  const skill = read(PLUGIN, "skills/review/SKILL.md");
+  assert.match(skill, /Codex itself blocks the call/);
+  assert.match(skill, /full contents of the changed files/);
+  assert.match(skill, /repository address/);
+  assert.match(skill, /Only after a clear yes/);
+  assert.match(skill, /never claim an approval the user didn't give/i);
+  assert.match(skill, /blocked again[^]*stop/);
+});

@@ -1,6 +1,6 @@
 {
   "name": "codzee-mcp",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "type": "module",
   "description": "MCP server that reviews local changes from Codex on Codzee.io",

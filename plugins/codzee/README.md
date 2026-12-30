@@ -37,6 +37,9 @@ In the Codex CLI, type these in a chat. In the ChatGPT desktop app, start typing
 Codex may ask you to approve signing in or out, changing a setting, or starting a Codzee review. That is Codex's own check
 for tools that do more than read.
 
+Codex may also block a review because it sends your changes outside your computer. Nothing is sent and no review is used.
+Codex then shows what would be sent and asks you; it tries again only if you say yes, and Codex can still block it.
+
 ## Limits
 
 - **Reviews:** editor reviews are counted per developer per calendar month, shared by all your editors. The number depends on
