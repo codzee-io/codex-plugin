@@ -31,7 +31,7 @@ In the Codex CLI, type these in a chat. In the ChatGPT desktop app, start typing
 | `$codzee:logout` | Sign out, on Codzee and on this computer | No |
 | `$codzee:status` | Account, editor reviews left this month, settings | No |
 | `$codzee:review [all\|committed\|uncommitted]` | Review your changes (default `all`) | **Yes, 1** |
-| `$codzee:fix [review-id] [critical\|major\|minor]` | Fix the critical and major findings of the latest review (or of a given one). If there are only minor ones, it lists them and asks first | No |
+| `$codzee:fix [review-id] [critical\|major\|minor]` | Fix the critical and major findings of the latest review (or of a given one). If there are only minor ones, it lists them and asks first. Codex then checks its own fixes and runs your tests if it can | No |
 | `$codzee:settings [auto-review\|review-on-finish] [on\|off] [everywhere]` | Turn the automatic options on or off | No |
 
 Codex may ask you to approve signing in or out, changing a setting, or starting a Codzee review. That is Codex's own check
@@ -42,6 +42,8 @@ for tools that do more than read.
 - **Reviews:** editor reviews are counted per developer per calendar month, shared by all your editors. The number depends on
   your Codzee plan; `$codzee:status` shows it and how many are left. Changes that were already reviewed are not sent again, a
   review is refused when none are left, and a review that fails is not counted.
+- **Repeat reviews:** a new review can find small things an earlier one missed, so don't repeat until it finds nothing. Fix the
+  critical and major findings, and any about security or data loss, then test and push.
 - **Size:** up to 400,000 characters of diff and 300 files.
 - **Git:** the repository needs a remote.
 - **Codex usage:** Codzee does the review, but Codex runs the command and shows the result, so each command uses a little of

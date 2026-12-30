@@ -22,4 +22,6 @@ Do not change any file in this skill. `path` is always the absolute path of the 
    what's wrong, and the suggested fix if there is one. If there are none, say "No issues found."
 4. If `files_left_out_as_secrets` is present, say those files were not sent.
 5. End with the `reviews_left` line (and say no review was used if `reused_previous_review` is true),
-   then ask whether to fix the findings (`$codzee:fix`).
+   then, if there are findings, ask whether to fix them (`$codzee:fix`). If there are only minor findings, say that
+   fixing them is optional, except security or data loss ones, which are worth fixing, and that a review after
+   every small fix isn't needed.
