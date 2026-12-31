@@ -122,7 +122,7 @@ function safeOrigin(value, fallback) {
 var API_URL = safeOrigin(process.env.CODZEE_API_URL, DEFAULT_API);
 var WEB_URL = safeOrigin(process.env.CODZEE_WEB_URL, DEFAULT_WEB);
 var CLIENT = "codex";
-var VERSION = "1.1.0";
+var VERSION = "1.1.1";
 
 // src/changes.js
 import { execFile } from "node:child_process";
@@ -1083,7 +1083,8 @@ async function readStdin() {
 var say = (obj) => new Promise((resolve) => process.stdout.write(JSON.stringify(obj), resolve));
 var sleep2 = (ms) => new Promise((r) => setTimeout(r, ms).unref());
 var isFix = (prompt) => {
-  const lines = String(prompt ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+  const text2 = String(prompt ?? "").replace(/&(?:#x0*(?:20|a0|9)|#0*(?:32|160|9)|nbsp|tab);/gi, " ").replace(/[\u200b\ufeff]/g, "");
+  const lines = text2.split("\n").map((l) => l.trim()).filter(Boolean);
   return lines.length > 0 && (FIX_COMMAND.test(lines[0]) || FIX_COMMAND.test(lines[lines.length - 1]));
 };
 var baseline = (snap) => ({ root: snap.root, head: snap.head, files: snap.files, fingerprint: snap.fingerprint });

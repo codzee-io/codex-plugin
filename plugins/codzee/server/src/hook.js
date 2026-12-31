@@ -46,7 +46,12 @@ async function readStdin() {
 const say = (obj) => new Promise((resolve) => process.stdout.write(JSON.stringify(obj), resolve));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms).unref());
 const isFix = (prompt) => {
-  const lines = String(prompt ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+  // The ChatGPT app can send the chip after an escaped space ("&#x20;[$codzee:fix](...)", seen in
+  // its session log): escaped spaces and tabs count as spaces, and zero-width characters as nothing.
+  const text = String(prompt ?? "")
+    .replace(/&(?:#x0*(?:20|a0|9)|#0*(?:32|160|9)|nbsp|tab);/gi, " ")
+    .replace(/[\u200b\ufeff]/g, "");
+  const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
   return lines.length > 0 && (FIX_COMMAND.test(lines[0]) || FIX_COMMAND.test(lines[lines.length - 1]));
 };
 
