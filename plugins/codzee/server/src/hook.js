@@ -81,7 +81,7 @@ async function main() {
   const task = await changedByTask(cwd, turn, turn.startedAt ?? turn.at ?? Date.now());
   // Whatever happens next, the end of this task is the start of the next one.
   saveTurn(session, { ...baseline(task.now), edited: false, ranBash: false, startedAt: Date.now() });
-  if (task.paths.length === 0) return;
+  if (task.unknownStart || task.paths.length === 0) return;
 
   // Commits made during the task are only in "all"; otherwise the uncommitted changes.
   const scope = task.committed ? "all" : "uncommitted";

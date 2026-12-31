@@ -36847,6 +36847,7 @@ import fs from "node:fs/promises";
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 var MAX_DIFF_CHARS = 4e5;
+var MAX_FILE_DIFF = 1e5;
 var MAX_FILES = 300;
 var MAX_PATH = 500;
 var MAX_BYTES = 5 * 1024 * 1024;
@@ -36941,7 +36942,7 @@ async function mergeBase(repo) {
   const shallow = await git(repo, ["rev-parse", "--is-shallow-repository"]);
   throw new ChangeError(text(shallow).trim() === "true" ? SHALLOW : NO_DEFAULT_BRANCH);
 }
-var SECRET_EXT = /\.(?:pem|key|p12|pfx|jks|keystore|ppk|tfvars|tfstate|kdbx)$/;
+var SECRET_EXT = /\.(?:pem|key|p12|pfx|jks|keystore|ppk|tfvars|tfvars\.json|tfstate|kdbx|asc|gpg)$/;
 var SECRET_NAMES = /* @__PURE__ */ new Set([
   "id_rsa",
   "id_dsa",
@@ -36958,20 +36959,68 @@ var SECRET_NAMES = /* @__PURE__ */ new Set([
   ".boto",
   ".dockercfg",
   "kubeconfig",
-  "terraform.tfstate.backup",
-  "tfvars.json"
+  "credentials",
+  "credential"
 ]);
-var ENV_FILE = /^\.env(?:\..+)?$|^[^.][^/]*\.env(?:\.[^.]+)?$/;
-var SECRET_FILE = /^(?:secrets?|credentials?)(?:[._-][^/]*)?\.(?:json|ya?ml|toml|ini|txt|xml|properties|conf|cfg)$|^credentials?$|service[-_]?account[^/]*\.json$|\.tfvars\.json$/;
-var SAFE_COPY = /\.(?:example|sample|template|dist|defaults?)$|[._-](?:example|sample|template)\.[^.]+$/;
+var SECRET_PATH = /(?:^|\/)\.docker\/config\.json$|(?:^|\/)\.kube\/config$|(?:^|\/)\.aws\/(?:credentials|config)$|(?:^|\/)\.ssh\/[^/]+$/;
+var CODE = /\.(?:[cm]?[jt]sx?|py|rb|go|java|kts?|rs|php|cs|swift|scala|dart|vue|svelte|lua|sh)$/;
+var ENV_FILE = /^\.env(?:[-_.].*)?$|^\.?[^/]+\.env(?:\.[^./]+)?$/;
+var SECRET_FILE = /(?:^|[._-])(?:secrets?|credentials?)(?:[._-][^/]*)?\.(?:json|ya?ml|toml|ini|txt|xml|properties|conf|cfg)$/;
+var SERVICE_ACCOUNT = /(?:^|[._-])service[-_]?account(?:[-_](?:key|keys|creds?|credentials|[0-9a-f]{6,}))*\.json$/;
+var SAFE_COPY = /[._-](?:example|sample|template|dist|defaults?)(?:\.[^.]+)?$/;
+var BACKUP = /(?:\.(?:bak|backup|old|orig|save|swp)|~)+$/;
 function isSecretPath(p) {
-  const name = (p.split("/").pop() ?? "").toLowerCase();
-  if (SAFE_COPY.test(name)) return false;
-  return ENV_FILE.test(name) || SECRET_NAMES.has(name) || SECRET_EXT.test(name) || SECRET_FILE.test(name);
+  const full = p.toLowerCase();
+  if (SECRET_PATH.test(full)) return true;
+  const name = (full.split("/").pop() ?? "").replace(BACKUP, "");
+  if (SECRET_NAMES.has(name) || SECRET_EXT.test(name)) return true;
+  const sharedCopy = SAFE_COPY.test(name);
+  if (ENV_FILE.test(name) && !CODE.test(name)) return !sharedCopy;
+  if (SECRET_FILE.test(name) || SERVICE_ACCOUNT.test(name)) return !sharedCopy;
+  return false;
+}
+function unquote(p) {
+  if (!p.startsWith('"')) return p;
+  const bytes = [];
+  const body = p.slice(1, -1);
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c !== "\\") {
+      bytes.push(...Buffer.from(c, "utf8"));
+      continue;
+    }
+    const n = body[++i];
+    if (/[0-7]/.test(n)) {
+      bytes.push(parseInt(body.slice(i, i + 3), 8));
+      i += 2;
+    } else bytes.push({ n: 10, t: 9, r: 13, '"': 34, "\\": 92, a: 7, b: 8, f: 12, v: 11 }[n] ?? n.charCodeAt(0));
+  }
+  return Buffer.from(bytes).toString("utf8");
 }
 function chunkPaths(chunk) {
-  const m = chunk.match(/^diff --git "?a\/(.+?)"? "?b\/(.+?)"?$/m);
-  return m ? [m[1], m[2]] : [];
+  const out = /* @__PURE__ */ new Set();
+  const minus = /^--- (?:"?a\/.*|\/dev\/null)$/m.exec(chunk);
+  const plus = /^\+\+\+ (?:"?b\/.*|\/dev\/null)$/m.exec(chunk);
+  for (const m of [minus, plus]) {
+    if (!m) continue;
+    const raw = m[0].slice(4);
+    if (raw !== "/dev/null") out.add(unquote(raw.replace(/\t$/, "")).replace(/^[ab]\//, ""));
+  }
+  if (out.size > 0) return [...out];
+  const header = /^diff --git (.+)$/m.exec(chunk)?.[1];
+  if (!header) return [];
+  if (header.startsWith('"')) {
+    const m = /^("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*"|.+)$/.exec(header);
+    if (!m) return [];
+    return [.../* @__PURE__ */ new Set([unquote(m[1]).slice(2), unquote(m[2]).slice(2)])];
+  }
+  const half = (header.length - 1) / 2;
+  if (Number.isInteger(half) && header[half] === " ") {
+    const a = header.slice(0, half);
+    const b = header.slice(half + 1);
+    if (a.startsWith("a/") && b.startsWith("b/") && a.slice(2) === b.slice(2)) return [a.slice(2)];
+  }
+  return [];
 }
 var LINK_MODES = /* @__PURE__ */ new Set(["120000", "160000"]);
 async function changedEntries(repo, from, to) {
@@ -37156,20 +37205,23 @@ async function collectChanges(dir, scope, { only } = {}) {
     files.push({ path: p, content: read });
   }
   const chunks = scope === "committed" ? await diffChunks(repo, base, "HEAD") : scope === "all" ? await diffChunks(repo, base) : await diffChunks(repo, "HEAD");
-  let diff = chunks.filter((c) => c.paths.some(keep) && !c.paths.some((p) => large.has(p))).map((c) => c.text).join("");
-  for (const f of files) if (untrackedSet.has(f.path)) diff += newFileDiff(f.path, f.content);
+  const parts = chunks.filter((c) => c.paths.some(keep) && !c.paths.some((p) => large.has(p)));
+  for (const f of files) if (untrackedSet.has(f.path)) parts.push({ paths: [f.path], text: newFileDiff(f.path, f.content) });
+  for (const c of parts) if (c.text.length > MAX_FILE_DIFF) for (const p of c.paths) large.add(p);
+  const diff = parts.filter((c) => !c.paths.some((p) => large.has(p))).map((c) => c.text).join("");
+  const sentFiles = files.filter((f) => !large.has(f.path));
   if (diff.length > MAX_DIFF_CHARS) {
     throw tooLargeDiff();
   }
   const leftOutLarge = [...large].sort();
-  if (diff.trim() === "" && files.length === 0) {
+  if (diff.trim() === "") {
     const notes = [
       leftOut.length > 0 ? ` Files that look like they hold secrets are never sent: ${leftOut.join(", ")}.` : "",
-      leftOutLarge.length > 0 ? ` Files over 5 MB are left out: ${leftOutLarge.join(", ")}.` : ""
+      leftOutLarge.length > 0 ? ` Files too large to review are left out: ${leftOutLarge.join(", ")}.` : ""
     ].join("");
     throw new ChangeError(notes ? `${NOTHING}.${notes}` : NOTHING);
   }
-  const input2 = { remotes: remoteList, scope, baseSha: base, diff, files };
+  const input2 = { remotes: remoteList, scope, baseSha: base, diff, files: sentFiles };
   if (Buffer.byteLength(JSON.stringify(input2), "utf8") > MAX_BYTES) {
     throw new ChangeError("These changes are too large to send for review (over 5 MB). Review fewer files at a time.");
   }
@@ -37462,7 +37514,7 @@ function reviewResult({ review, usageText, cached: cached2 }) {
     counts: countBySeverity(findings),
     findings,
     files_left_out_as_secrets: review.leftOut?.length ? review.leftOut : void 0,
-    files_left_out_over_5_mb: review.leftOutLarge?.length ? review.leftOutLarge : void 0,
+    files_left_out_too_large: review.leftOutLarge?.length ? review.leftOutLarge : void 0,
     reviews_left: usageText ?? "unknown"
   };
 }
@@ -37493,6 +37545,7 @@ server.registerTool(
     const start = await api.deviceStart(deviceName());
     if (start.ok) {
       const d = start.value;
+      if (activeWait) activeWait.cancelled = true;
       const url2 = d.verificationUriComplete || d.verificationUri;
       savePendingSignIn({
         deviceCode: d.deviceCode,
@@ -37531,7 +37584,7 @@ server.registerTool(
       if (token && signInDoneAt > Date.now() - 15 * 6e4) return await signedInResult(token);
       throw new ReviewError("No sign-in is in progress, or it expired. Run $codzee:login to start again.");
     }
-    if (!activeWait || activeWait.deviceCode !== pending.deviceCode) {
+    if (!activeWait || activeWait.deviceCode !== pending.deviceCode || activeWait.cancelled) {
       const wait2 = { deviceCode: pending.deviceCode, cancelled: false, waiters: 0 };
       wait2.promise = waitForConnect(pending, wait2).finally(() => {
         if (activeWait === wait2) activeWait = null;
@@ -37560,8 +37613,13 @@ server.registerTool(
 );
 var activeWait = null;
 var signInDoneAt = 0;
+var ownsPending = (deviceCode) => getPendingSignIn()?.deviceCode === deviceCode;
+var clearOwnPending = (deviceCode) => {
+  if (ownsPending(deviceCode)) clearPendingSignIn();
+};
 async function waitForConnect(pending, wait) {
   {
+    const tokenBefore = getToken();
     let interval = pending.interval * 1e3;
     let retries = 0;
     const until = Math.min(Date.now() + SIGN_IN_WAIT_MS, pending.expiresAt);
@@ -37571,31 +37629,34 @@ async function waitForConnect(pending, wait) {
       const r = await api.deviceToken(pending.deviceCode);
       if (r.state === "done") {
         setToken(r.token);
-        clearPendingSignIn();
+        clearOwnPending(pending.deviceCode);
         signInDoneAt = Date.now();
         return await signedInResult(r.token);
       }
       if (r.state === "pending") continue;
       if (r.state === "slow_down") {
         interval = Math.min(interval + 5e3, 6e4);
-        savePendingSignIn({ ...pending, interval: interval / 1e3 });
+        if (ownsPending(pending.deviceCode)) savePendingSignIn({ ...pending, interval: interval / 1e3 });
         continue;
       }
       if (r.state === "expired") {
         const token = getToken();
-        if (token && !getPendingSignIn()) return await signedInResult(token);
-        clearPendingSignIn();
+        if (token && token !== tokenBefore) return await signedInResult(token);
+        clearOwnPending(pending.deviceCode);
         throw new ReviewError("The sign-in code expired before it was confirmed. Run $codzee:login to get a new one.");
       }
       if (r.state === "denied") {
-        clearPendingSignIn();
+        clearOwnPending(pending.deviceCode);
         throw new ReviewError("The sign-in was cancelled on the Codzee page. Run $codzee:login to try again.");
       }
       if (r.state === "retry" && ++retries < 6) continue;
       throw new ReviewError(r.message);
     }
+    if (wait.cancelled && !ownsPending(pending.deviceCode)) {
+      throw new ReviewError("A newer sign-in was started. Call wait_for_sign_in again to wait for it.");
+    }
     if (Date.now() >= pending.expiresAt) {
-      clearPendingSignIn();
+      clearOwnPending(pending.deviceCode);
       throw new ReviewError("The sign-in code expired before it was confirmed. Run $codzee:login to get a new one.");
     }
     return {

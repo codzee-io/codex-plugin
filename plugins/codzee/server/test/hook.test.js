@@ -1,6 +1,7 @@
 // Review on finish: runs the built hook with the input Codex gives it. Run `npm run build` first.
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import { spawn, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -212,5 +213,75 @@ test("a setting for a repository also applies in its worktrees", async (t) => {
   write(tree, "app.js", "one\nin a worktree\nthree\n");
   await s.run("tool", { cwd: tree, tool_name: "apply_patch", tool_input: {} });
   await s.run("stop", { cwd: tree });
+  assert.equal(s.codzee.started().length, 1);
+});
+
+test("a soft or mixed reset during a task is not the task's work", async (t) => {
+  const s = await setup(t);
+  write(s.root, "user.js", "committed by the user\n");
+  git(s.root, "add", "-A");
+  git(s.root, "commit", "-q", "-m", "user work");
+  for (const mode of ["--soft", "--mixed"]) {
+    await s.run("prompt");
+    git(s.root, "reset", "-q", mode, "HEAD~1");
+    await s.shell();
+    assert.equal((await s.run("stop")).out, "", mode);
+    git(s.root, "add", "-A");
+    git(s.root, "commit", "-q", "-m", "user work again");
+  }
+  assert.equal(s.codzee.started().length, 0);
+});
+
+test("a task that amends a commit is reviewed", async (t) => {
+  const s = await setup(t, { review: done([]) });
+  write(s.root, "user.js", "committed by the user\n");
+  git(s.root, "add", "-A");
+  git(s.root, "commit", "-q", "-m", "user work");
+  await s.run("prompt");
+  s.edit("two!");
+  git(s.root, "commit", "-q", "-a", "--amend", "--no-edit");
+  await s.shell();
+  await s.run("stop");
+  const body = s.codzee.started()[0].body;
+  assert.equal(body.scope, "all");
+  assert.ok(body.files.map((f) => f.path).includes("app.js"));
+});
+
+test("a rebase onto someone else's new commits is not the task's work", async (t) => {
+  const s = await setup(t);
+  write(s.root, "user.js", "committed by the user\n");
+  git(s.root, "add", "-A");
+  git(s.root, "commit", "-q", "-m", "user work");
+  git(s.root, "switch", "-q", "main");
+  write(s.root, "theirs.js", "a teammate's work\n");
+  git(s.root, "add", "-A");
+  execFileSync("git", ["-c", "user.name=Mate", "-c", "user.email=mate@example.com", "commit", "-q", "-m", "theirs"], { cwd: s.root, stdio: "ignore" });
+  git(s.root, "update-ref", "refs/remotes/origin/main", "main"); // fetched from the remote
+  git(s.root, "switch", "-q", "feature");
+  await s.run("prompt");
+  git(s.root, "rebase", "-q", "main");
+  await s.shell();
+  assert.equal((await s.run("stop")).out, "");
+  assert.equal(s.codzee.started().length, 0);
+});
+
+test("after an update, a task started by the older version only sets the starting point", async (t) => {
+  const s = await setup(t, { review: done([]) });
+  await s.run("prompt");
+  // What 1.0.3 saved: no file states.
+  const sessions = path.join(s.home, "sessions");
+  for (const name of fs.readdirSync(sessions)) {
+    const file = path.join(sessions, name);
+    const turn = JSON.parse(fs.readFileSync(file, "utf8"));
+    delete turn.files;
+    fs.writeFileSync(file, JSON.stringify(turn));
+  }
+  s.edit("two!");
+  await s.patch();
+  assert.equal((await s.run("stop")).out, "");
+  await s.run("prompt");
+  s.edit("three!");
+  await s.patch();
+  await s.run("stop");
   assert.equal(s.codzee.started().length, 1);
 });

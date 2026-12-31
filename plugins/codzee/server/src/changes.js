@@ -7,6 +7,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 
 const MAX_DIFF_CHARS = 400_000;
+const MAX_FILE_DIFF = 100_000; // one file's diff; larger ones are left out and named
 const MAX_FILES = 300;
 const MAX_PATH = 500;
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -129,29 +130,89 @@ async function mergeBase(repo) {
 
 // Files that look like they hold secrets are never sent.
 // Found by name only: a password written inside a normal code file is sent with that file.
-const SECRET_EXT = /\.(?:pem|key|p12|pfx|jks|keystore|ppk|tfvars|tfstate|kdbx)$/;
+// Keys and stores are secret whatever their name says (server.example.key too).
+const SECRET_EXT = /\.(?:pem|key|p12|pfx|jks|keystore|ppk|tfvars|tfvars\.json|tfstate|kdbx|asc|gpg)$/;
 const SECRET_NAMES = new Set([
   "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".envrc", ".npmrc", ".pypirc", ".netrc",
   ".git-credentials", ".htpasswd", ".pgpass", ".s3cfg", ".boto", ".dockercfg", "kubeconfig",
-  "terraform.tfstate.backup", "tfvars.json",
+  "credentials", "credential",
 ]);
-// .env, .env.local, prod.env, prod.env.local
-const ENV_FILE = /^\.env(?:\..+)?$|^[^.][^/]*\.env(?:\.[^.]+)?$/;
-// secrets.json, secret.yml, credentials, credentials.yaml, service-account.json, gcp-service-account-key.json
+// Files known by their folder: ~/.docker/config.json, ~/.kube/config, ~/.aws/credentials.
+const SECRET_PATH = /(?:^|\/)\.docker\/config\.json$|(?:^|\/)\.kube\/config$|(?:^|\/)\.aws\/(?:credentials|config)$|(?:^|\/)\.ssh\/[^/]+$/;
+// Code files are never env files, even when named like one: config.env.ts, process.env.js.
+const CODE = /\.(?:[cm]?[jt]sx?|py|rb|go|java|kts?|rs|php|cs|swift|scala|dart|vue|svelte|lua|sh)$/;
+// .env, .env.local, .env-production, .env_local, prod.env, .prod.env, prod.env.local
+const ENV_FILE = /^\.env(?:[-_.].*)?$|^\.?[^/]+\.env(?:\.[^./]+)?$/;
+// secrets.json, app-secrets.yaml, client_secret.json, client_secret_123.apps.json, aws-credentials.json, .secrets.yml
 const SECRET_FILE =
-  /^(?:secrets?|credentials?)(?:[._-][^/]*)?\.(?:json|ya?ml|toml|ini|txt|xml|properties|conf|cfg)$|^credentials?$|service[-_]?account[^/]*\.json$|\.tfvars\.json$/;
+  /(?:^|[._-])(?:secrets?|credentials?)(?:[._-][^/]*)?\.(?:json|ya?ml|toml|ini|txt|xml|properties|conf|cfg)$/;
+// service-account.json, gcp-service-account-key.json; not service-account-form.json
+const SERVICE_ACCOUNT = /(?:^|[._-])service[-_]?account(?:[-_](?:key|keys|creds?|credentials|[0-9a-f]{6,}))*\.json$/;
 // Copies meant to be shared: .env.example, secrets.sample.json, credentials.template.yml
-const SAFE_COPY = /\.(?:example|sample|template|dist|defaults?)$|[._-](?:example|sample|template)\.[^.]+$/;
+const SAFE_COPY = /[._-](?:example|sample|template|dist|defaults?)(?:\.[^.]+)?$/;
+// Backups are as secret as the file: credentials.json.bak, id_rsa.old, foo.tfstate.backup
+const BACKUP = /(?:\.(?:bak|backup|old|orig|save|swp)|~)+$/;
 
 export function isSecretPath(p) {
-  const name = (p.split("/").pop() ?? "").toLowerCase();
-  if (SAFE_COPY.test(name)) return false;
-  return ENV_FILE.test(name) || SECRET_NAMES.has(name) || SECRET_EXT.test(name) || SECRET_FILE.test(name);
+  const full = p.toLowerCase();
+  if (SECRET_PATH.test(full)) return true;
+  const name = (full.split("/").pop() ?? "").replace(BACKUP, "");
+  if (SECRET_NAMES.has(name) || SECRET_EXT.test(name)) return true;
+  const sharedCopy = SAFE_COPY.test(name);
+  if (ENV_FILE.test(name) && !CODE.test(name)) return !sharedCopy;
+  if (SECRET_FILE.test(name) || SERVICE_ACCOUNT.test(name)) return !sharedCopy;
+  return false;
 }
 
+// git quotes a path with unusual characters ("a/caf\303\251.js"); undo that.
+function unquote(p) {
+  if (!p.startsWith('"')) return p;
+  const bytes = [];
+  const body = p.slice(1, -1);
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c !== "\\") {
+      bytes.push(...Buffer.from(c, "utf8"));
+      continue;
+    }
+    const n = body[++i];
+    if (/[0-7]/.test(n)) {
+      bytes.push(parseInt(body.slice(i, i + 3), 8));
+      i += 2;
+    } else bytes.push({ n: 10, t: 9, r: 13, '"': 34, "\\": 92, a: 7, b: 8, f: 12, v: 11 }[n] ?? n.charCodeAt(0));
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
+// The old and new path of one file's diff. Read from the ---/+++ lines (the header is
+// ambiguous when a path has " b/" in it); for a diff without them, from the header,
+// whose two halves are the same path when the file wasn't renamed (DIFF has --no-renames).
 function chunkPaths(chunk) {
-  const m = chunk.match(/^diff --git "?a\/(.+?)"? "?b\/(.+?)"?$/m);
-  return m ? [m[1], m[2]] : [];
+  const out = new Set();
+  const minus = /^--- (?:"?a\/.*|\/dev\/null)$/m.exec(chunk);
+  const plus = /^\+\+\+ (?:"?b\/.*|\/dev\/null)$/m.exec(chunk);
+  for (const m of [minus, plus]) {
+    if (!m) continue;
+    const raw = m[0].slice(4);
+    // git ends the name with a tab when it has a space in it.
+    if (raw !== "/dev/null") out.add(unquote(raw.replace(/\t$/, "")).replace(/^[ab]\//, ""));
+  }
+  if (out.size > 0) return [...out];
+  const header = /^diff --git (.+)$/m.exec(chunk)?.[1];
+  if (!header) return [];
+  if (header.startsWith('"')) {
+    const m = /^("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*"|.+)$/.exec(header);
+    if (!m) return [];
+    return [...new Set([unquote(m[1]).slice(2), unquote(m[2]).slice(2)])];
+  }
+  // "a/<p> b/<p>": split in the middle.
+  const half = (header.length - 1) / 2;
+  if (Number.isInteger(half) && header[half] === " ") {
+    const a = header.slice(0, half);
+    const b = header.slice(half + 1);
+    if (a.startsWith("a/") && b.startsWith("b/") && a.slice(2) === b.slice(2)) return [a.slice(2)];
+  }
+  return [];
 }
 
 const LINK_MODES = new Set(["120000", "160000"]);
@@ -376,25 +437,28 @@ export async function collectChanges(dir, scope, { only } = {}) {
       : scope === "all"
         ? await diffChunks(repo, base)
         : await diffChunks(repo, "HEAD");
-  let diff = chunks
-    .filter((c) => c.paths.some(keep) && !c.paths.some((p) => large.has(p)))
-    .map((c) => c.text)
-    .join("");
-  for (const f of files) if (untrackedSet.has(f.path)) diff += newFileDiff(f.path, f.content);
+  // One file's diff over MAX_FILE_DIFF (a generated file, a data dump, a deleted large file)
+  // is left out and named, so it doesn't stop the rest from being reviewed.
+  const parts = chunks.filter((c) => c.paths.some(keep) && !c.paths.some((p) => large.has(p)));
+  for (const f of files) if (untrackedSet.has(f.path)) parts.push({ paths: [f.path], text: newFileDiff(f.path, f.content) });
+  for (const c of parts) if (c.text.length > MAX_FILE_DIFF) for (const p of c.paths) large.add(p);
+  const diff = parts.filter((c) => !c.paths.some((p) => large.has(p))).map((c) => c.text).join("");
+  const sentFiles = files.filter((f) => !large.has(f.path));
   if (diff.length > MAX_DIFF_CHARS) {
     throw tooLargeDiff();
   }
 
   const leftOutLarge = [...large].sort();
-  if (diff.trim() === "" && files.length === 0) {
+  // Without a diff there is nothing to review: file contents alone are only context.
+  if (diff.trim() === "") {
     const notes = [
       leftOut.length > 0 ? ` Files that look like they hold secrets are never sent: ${leftOut.join(", ")}.` : "",
-      leftOutLarge.length > 0 ? ` Files over 5 MB are left out: ${leftOutLarge.join(", ")}.` : "",
+      leftOutLarge.length > 0 ? ` Files too large to review are left out: ${leftOutLarge.join(", ")}.` : "",
     ].join("");
     throw new ChangeError(notes ? `${NOTHING}.${notes}` : NOTHING);
   }
 
-  const input = { remotes: remoteList, scope, baseSha: base, diff, files };
+  const input = { remotes: remoteList, scope, baseSha: base, diff, files: sentFiles };
   if (Buffer.byteLength(JSON.stringify(input), "utf8") > MAX_BYTES) {
     throw new ChangeError("These changes are too large to send for review (over 5 MB). Review fewer files at a time.");
   }
@@ -408,17 +472,52 @@ const tooLargeDiff = () =>
 
 // What a task changed -------------------------------------------------------------
 // Nothing here is sent anywhere: it only decides what review on finish looks at.
+// A file's state is its git blob id (as git would store it, line endings included),
+// "link", "other" or "missing", so a working file can be compared with a commit's.
 
 const hashOf = (data) => crypto.createHash("sha256").update(data).digest("hex");
 
-async function fileState(root, p) {
-  try {
-    const st = await fs.lstat(path.join(root, p));
-    if (!st.isFile()) return st.isSymbolicLink() ? "link" : "other";
-    return st.size > MAX_BYTES ? `size:${st.size}:${st.mtimeMs}` : hashOf(await fs.readFile(path.join(root, p)));
-  } catch {
-    return "missing";
+async function workingStates(repo, paths) {
+  const out = {};
+  const regular = [];
+  for (const p of paths) {
+    try {
+      const st = await fs.lstat(path.join(repo.root, p));
+      if (st.isFile()) regular.push(p);
+      else out[p] = st.isSymbolicLink() ? "link" : "other";
+    } catch {
+      out[p] = "missing";
+    }
   }
+  for (let i = 0; i < regular.length; i += 100) {
+    const group = regular.slice(i, i + 100);
+    const r = await git(repo, ["hash-object", "--", ...group]);
+    const ids = r.code === 0 ? text(r).split("\n").map((l) => l.trim()) : [];
+    // A file that vanished meanwhile fails the whole call: read those one by one.
+    for (const [k, p] of group.entries()) {
+      if (ids[k]) out[p] = ids[k];
+      else {
+        const one = await git(repo, ["hash-object", "--", p]);
+        out[p] = one.code === 0 ? text(one).trim() : "missing";
+      }
+    }
+  }
+  return out;
+}
+
+// The state of paths in a commit (missing when not in it).
+async function commitStates(repo, sha, paths) {
+  const out = Object.fromEntries(paths.map((p) => [p, "missing"]));
+  if (!sha) return out;
+  for (let i = 0; i < paths.length; i += 100) {
+    const r = await git(repo, ["ls-tree", "-z", "--full-tree", sha, "--", ...paths.slice(i, i + 100)]);
+    if (r.code !== 0) continue;
+    for (const entry of text(r).split("\0")) {
+      const m = /^(\d+) (\w+) (\w+)\t(.+)$/s.exec(entry);
+      if (m) out[m[4]] = m[1] === "120000" ? "link" : m[2] === "blob" ? m[3] : "other";
+    }
+  }
+  return out;
 }
 
 /**
@@ -430,61 +529,66 @@ export async function snapshot(dir) {
   const head = await git(repo, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
   const headSha = head.code === 0 ? text(head).trim() : null;
   const st = await git(repo, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]);
-  const files = {};
-  if (st.code === 0) {
-    for (const entry of text(st).split("\0")) {
-      if (entry.length < 4) continue;
-      const p = entry.slice(3);
-      files[p] = await fileState(repo.root, p);
-    }
-  }
+  const dirty = [];
+  if (st.code === 0) for (const entry of text(st).split("\0")) if (entry.length >= 4) dirty.push(entry.slice(3));
+  const files = await workingStates(repo, dirty);
   const fingerprint = hashOf(JSON.stringify([headSha, Object.entries(files).sort()]));
   return { root: repo.root, head: headSha, files, fingerprint };
 }
 
-// Commits made during the task: on top of the starting HEAD, and committed after the task
-// started. A branch switch, pull, rebase or reset brings no commits of the task's own.
+// Commits made during the task: committed after it started (with a little slack for clocks),
+// and not already in the history the task started from. A commit that came from a remote
+// (a pull or a rebase onto fetched work) counts only if this computer's git identity made it,
+// so Codex committing and pushing still counts. A branch switch, pull, reset or a rebase of
+// earlier commits brings none; an amended or newly made commit counts.
 const CLOCK_SLACK_S = 120;
 
-async function taskCommits(repo, before, startedAt) {
-  if (!before.head || !before.headNow || before.head === before.headNow) return [];
-  const ancestor = await git(repo, ["merge-base", "--is-ancestor", before.head, before.headNow]);
-  if (ancestor.code !== 0) return [];
-  const log = await git(repo, ["log", "--format=%H %ct", `${before.head}..${before.headNow}`]);
+async function taskCommits(repo, oldHead, newHead, startedAt) {
+  if (!oldHead || !newHead || oldHead === newHead) return [];
+  // Commits on the new side only, leaving out any with the same patch as one on the old side
+  // (a rebased copy of an earlier commit).
+  const log = await git(repo, ["log", "--format=%H %ct %ce", "--cherry-pick", "--right-only", "--no-merges", `${oldHead}...${newHead}`]);
   if (log.code !== 0) return [];
   const since = Math.floor(startedAt / 1000) - CLOCK_SLACK_S;
-  return text(log)
+  const recent = text(log)
     .split("\n")
     .map((l) => l.trim().split(" "))
-    .filter(([sha, t]) => sha && Number(t) >= since)
+    .filter(([sha, t]) => sha && Number(t) >= since);
+  if (recent.length === 0) return [];
+  const local = await git(repo, ["rev-list", newHead, "--not", oldHead, "--remotes"]);
+  const notOnRemote = new Set(local.code === 0 ? text(local).split("\n").map((l) => l.trim()).filter(Boolean) : []);
+  const ident = await git(repo, ["var", "GIT_COMMITTER_IDENT"]);
+  const myEmail = ident.code === 0 ? (/<([^>]*)>/.exec(text(ident))?.[1] ?? "").toLowerCase() : "";
+  return recent
+    .filter(([sha, , ce]) => notOnRemote.has(sha) || (myEmail && (ce ?? "").toLowerCase() === myEmail))
     .map(([sha]) => sha);
 }
 
 /**
- * The files a task changed, comparing the snapshot taken when it started with the tree now:
- * files whose content changed in the working tree, plus files in commits made during the task.
- * The user's own changes from before the task are left out, unless the task changed those files too.
+ * The files a task changed: files whose content is different from when the task started,
+ * plus files in commits the task made. The user's own changes from before the task are left
+ * out, unless the task changed those files again. A file not in a snapshot was the same as
+ * that snapshot's HEAD, so after a reset or a branch switch it is compared with the right commit.
+ * Returns null when the start of the task is unknown (a snapshot from an older version).
  */
 export async function changedByTask(dir, before, startedAt) {
   const repo = await openRepo(dir);
   const now = await snapshot(dir);
+  if (!before?.files || typeof before.files !== "object") return { paths: [], committed: false, now, unknownStart: true };
+  const was = before.files;
+  const candidates = [...new Set([...Object.keys(was), ...Object.keys(now.files)])];
+  const wasClean = await commitStates(repo, before.head, candidates.filter((p) => !(p in was)));
+  const nowClean = await commitStates(repo, now.head, candidates.filter((p) => !(p in now.files)));
   const paths = new Set();
-  const was = before.files ?? {};
-  for (const p of new Set([...Object.keys(was), ...Object.keys(now.files)])) {
-    // Not in a snapshot means the file was the same as HEAD then.
-    if ((was[p] ?? "clean") !== (now.files[p] ?? "clean")) paths.add(p);
+  for (const p of candidates) {
+    const a = p in was ? was[p] : wasClean[p];
+    const b = p in now.files ? now.files[p] : nowClean[p];
+    if (a !== b) paths.add(p);
   }
-  const commits = await taskCommits(repo, { head: before.head, headNow: now.head }, startedAt);
-  const committed = new Set();
+  const commits = await taskCommits(repo, before.head, now.head, startedAt);
   for (const sha of commits) {
-    const r = await git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--no-renames", sha]);
-    if (r.code === 0) for (const p of text(r).split("\0").filter(Boolean)) committed.add(p);
+    const r = await git(repo, ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", "--no-renames", sha]);
+    if (r.code === 0) for (const p of text(r).split("\0").filter(Boolean)) paths.add(p);
   }
-  // After a branch switch, pull or reset, a file that is the same as HEAD now only differs from
-  // the old HEAD: the task didn't write it. Keep files that still differ from HEAD or that the task committed.
-  if (before.head !== now.head) {
-    for (const p of [...paths]) if (!(p in now.files) && !committed.has(p)) paths.delete(p);
-  }
-  for (const p of committed) paths.add(p);
   return { paths: [...paths].sort(), committed: commits.length > 0, now };
 }

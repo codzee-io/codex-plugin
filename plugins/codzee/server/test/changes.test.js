@@ -64,11 +64,14 @@ test("files named like secrets are left out; shared copies and code are not", ()
     ".env", ".env.local", "config/.env.production", "prod.env", "prod.env.local", "id_rsa", "key.pem", ".npmrc",
     "credentials", "credentials.json", "credentials.yml", "secrets.json", "config/secrets.yml", "secret.toml",
     "service-account.json", "gcp-service-account-key.json", "terraform.tfvars", "prod.tfvars.json", "terraform.tfstate",
-    ".pgpass", ".s3cfg",
+    ".pgpass", ".s3cfg", ".env-production", ".env_local", ".prod.env", "client_secret.json", "client_secret_123.apps.json",
+    "aws-credentials.json", "app-secrets.yaml", ".secrets.yml", "credentials.json.bak", "id_rsa.bak", "foo.tfstate.backup",
+    "server.example.key", "my-key.sample.pem", ".docker/config.json", "home/.kube/config",
   ];
   const fine = [
     "app.js", ".env.example", ".env.sample", "dev.env.example", "secrets.example.json", "credentials.template.yml",
     "env.js", "src/env.ts", "environment.ts", ".environment", "secretary.js", "credentials_test.go", "README.md",
+    "config.env.ts", "process.env.js", "service-account-form.json", "serviceAccountSchema.json", "docker/config.json",
   ];
   for (const p of secret) assert.equal(isSecretPath(p), true, p);
   for (const p of fine) assert.equal(isSecretPath(p), false, p);
@@ -119,4 +122,37 @@ test("a folder that doesn't exist is named, not taken for a missing git", async 
   const root = makeRepo(t);
   const gone = path.join(root, "no-such-folder");
   await assert.rejects(openRepo(gone), (e) => /This folder doesn't exist/.test(e.message) && !/isn't installed/.test(e.message));
+});
+
+test("only: no review when the given files have no diff left", async (t) => {
+  const root = makeRepo(t);
+  startBranch(root);
+  write(root, "app.js", "one\ncommitted\nthree\n");
+  git(root, "commit", "-q", "-am", "on the branch");
+  write(root, "other.js", "uncommitted\n");
+  await assert.rejects(collectChanges(root, "uncommitted", { only: ["app.js"] }), /No changes to review/);
+});
+
+test("a path with ' b/' in it keeps its diff", async (t) => {
+  const root = makeRepo(t);
+  startBranch(root);
+  write(root, "a b/c.js", "first\n");
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "odd path");
+  write(root, "a b/c.js", "changed\n");
+  write(root, "x b/new file.js", "new\n");
+  const r = await collectChanges(root, "uncommitted", { only: ["a b/c.js", "x b/new file.js"] });
+  assert.match(r.input.diff, /\+changed/);
+  assert.match(r.input.diff, /\+new/);
+});
+
+test("one file with a very large diff is left out, and the rest is reviewed", async (t) => {
+  const root = makeRepo(t);
+  startBranch(root);
+  write(root, "data.json", "x\n".repeat(60_000)); // about 1 MB of diff, under 5 MB
+  write(root, "app.js", "one\nedited\nthree\n");
+  const r = await collectChanges(root, "all");
+  assert.deepEqual(sent(r), ["app.js"]);
+  assert.deepEqual(r.leftOutLarge, ["data.json"]);
+  assert.doesNotMatch(r.input.diff, /data\.json/);
 });

@@ -48,7 +48,8 @@ Codex then shows what would be sent and asks you; it tries again only if you say
   review is refused when none are left, and a review that fails is not counted.
 - **Repeat reviews:** a new review can find small things an earlier one missed, so don't repeat until it finds nothing. Fix the
   critical and major findings, and any about security or data loss, then test and push.
-- **Size:** up to 400,000 characters of diff and 300 files.
+- **Size:** up to 400,000 characters of diff and 300 files. A single file over 5 MB, or whose diff is over 100,000
+  characters, is left out and named, and the rest is reviewed.
 - **Git:** the repository needs a remote.
 - **Codex usage:** Codzee does the review, but Codex runs the command and shows the result, so each command uses a little of
   your Codex limit. When that limit is reached, no command works in Codex until it resets.
@@ -87,7 +88,8 @@ To Codzee: the diff of the chosen changes, the full contents of the changed file
 yet), and the repository's remote address with any password or token removed.
 
 **Never:** files whose names show they usually hold secrets (`.env`, `prod.env`, `*.pem`, `id_rsa`, `.npmrc`,
-`secrets.yml`, `service-account.json`, `*.tfvars`, `*.tfstate`, …), binary files, symlinks and files over 5 MB. The filter
+`secrets.yml`, `service-account.json`, `*.tfvars`, `*.tfstate`, …), binary files, symlinks and files too large to review (over 5 MB, or one file's diff over 100,000
+characters). The filter
 goes by file name: a password written into a normal source file is sent with that file. Files left out are listed by name
 in the result.
 

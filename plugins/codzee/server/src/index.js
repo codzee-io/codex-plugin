@@ -94,7 +94,7 @@ function reviewResult({ review, usageText, cached }) {
     counts: countBySeverity(findings),
     findings,
     files_left_out_as_secrets: review.leftOut?.length ? review.leftOut : undefined,
-    files_left_out_over_5_mb: review.leftOutLarge?.length ? review.leftOutLarge : undefined,
+    files_left_out_too_large: review.leftOutLarge?.length ? review.leftOutLarge : undefined,
     reviews_left: usageText ?? "unknown",
   };
 }
@@ -138,6 +138,7 @@ server.registerTool(
     const start = await api.deviceStart(deviceName());
     if (start.ok) {
       const d = start.value;
+      if (activeWait) activeWait.cancelled = true; // an older code's wait stops; it no longer owns the pending file
       const url = d.verificationUriComplete || d.verificationUri;
       savePendingSignIn({
         deviceCode: d.deviceCode,
@@ -183,7 +184,7 @@ server.registerTool(
     // One wait per sign-in: a second call (after a timeout or a retry) joins the running one
     // instead of polling the same code in parallel, which Codzee answers with slow_down and,
     // after Connect, with "expired" for the loser.
-    if (!activeWait || activeWait.deviceCode !== pending.deviceCode) {
+    if (!activeWait || activeWait.deviceCode !== pending.deviceCode || activeWait.cancelled) {
       const wait = { deviceCode: pending.deviceCode, cancelled: false, waiters: 0 };
       wait.promise = waitForConnect(pending, wait).finally(() => {
         if (activeWait === wait) activeWait = null;
@@ -215,8 +216,15 @@ server.registerTool(
 let activeWait = null;
 let signInDoneAt = 0;
 
+// The pending sign-in file belongs to the newest code: a wait only changes or clears its own.
+const ownsPending = (deviceCode) => getPendingSignIn()?.deviceCode === deviceCode;
+const clearOwnPending = (deviceCode) => {
+  if (ownsPending(deviceCode)) clearPendingSignIn();
+};
+
 async function waitForConnect(pending, wait) {
   {
+    const tokenBefore = getToken();
     let interval = pending.interval * 1000;
     let retries = 0;
     const until = Math.min(Date.now() + SIGN_IN_WAIT_MS, pending.expiresAt);
@@ -226,7 +234,7 @@ async function waitForConnect(pending, wait) {
       const r = await api.deviceToken(pending.deviceCode);
       if (r.state === "done") {
         setToken(r.token);
-        clearPendingSignIn();
+        clearOwnPending(pending.deviceCode);
         signInDoneAt = Date.now();
         return await signedInResult(r.token);
       }
@@ -234,25 +242,29 @@ async function waitForConnect(pending, wait) {
       if (r.state === "slow_down") {
         // Keep the slower pace for later calls too, up to once a minute.
         interval = Math.min(interval + 5000, 60_000);
-        savePendingSignIn({ ...pending, interval: interval / 1000 });
+        if (ownsPending(pending.deviceCode)) savePendingSignIn({ ...pending, interval: interval / 1000 });
         continue;
       }
       if (r.state === "expired") {
-        // Another Codex window may have finished this sign-in with the same code.
+        // Another Codex window may have finished this sign-in with the same code: then a new
+        // token was saved meanwhile. An old token from before this sign-in doesn't count.
         const token = getToken();
-        if (token && !getPendingSignIn()) return await signedInResult(token);
-        clearPendingSignIn();
+        if (token && token !== tokenBefore) return await signedInResult(token);
+        clearOwnPending(pending.deviceCode);
         throw new ReviewError("The sign-in code expired before it was confirmed. Run $codzee:login to get a new one.");
       }
       if (r.state === "denied") {
-        clearPendingSignIn();
+        clearOwnPending(pending.deviceCode);
         throw new ReviewError("The sign-in was cancelled on the Codzee page. Run $codzee:login to try again.");
       }
       if (r.state === "retry" && ++retries < 6) continue;
       throw new ReviewError(r.message);
     }
+    if (wait.cancelled && !ownsPending(pending.deviceCode)) {
+      throw new ReviewError("A newer sign-in was started. Call wait_for_sign_in again to wait for it.");
+    }
     if (Date.now() >= pending.expiresAt) {
-      clearPendingSignIn();
+      clearOwnPending(pending.deviceCode);
       throw new ReviewError("The sign-in code expired before it was confirmed. Run $codzee:login to get a new one.");
     }
     return {

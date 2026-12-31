@@ -120,6 +120,7 @@ import { existsSync, statSync } from "node:fs";
 import path2 from "node:path";
 import crypto2 from "node:crypto";
 var MAX_DIFF_CHARS = 4e5;
+var MAX_FILE_DIFF = 1e5;
 var MAX_FILES = 300;
 var MAX_PATH = 500;
 var MAX_BYTES = 5 * 1024 * 1024;
@@ -214,7 +215,7 @@ async function mergeBase(repo) {
   const shallow = await git(repo, ["rev-parse", "--is-shallow-repository"]);
   throw new ChangeError(text(shallow).trim() === "true" ? SHALLOW : NO_DEFAULT_BRANCH);
 }
-var SECRET_EXT = /\.(?:pem|key|p12|pfx|jks|keystore|ppk|tfvars|tfstate|kdbx)$/;
+var SECRET_EXT = /\.(?:pem|key|p12|pfx|jks|keystore|ppk|tfvars|tfvars\.json|tfstate|kdbx|asc|gpg)$/;
 var SECRET_NAMES = /* @__PURE__ */ new Set([
   "id_rsa",
   "id_dsa",
@@ -231,20 +232,68 @@ var SECRET_NAMES = /* @__PURE__ */ new Set([
   ".boto",
   ".dockercfg",
   "kubeconfig",
-  "terraform.tfstate.backup",
-  "tfvars.json"
+  "credentials",
+  "credential"
 ]);
-var ENV_FILE = /^\.env(?:\..+)?$|^[^.][^/]*\.env(?:\.[^.]+)?$/;
-var SECRET_FILE = /^(?:secrets?|credentials?)(?:[._-][^/]*)?\.(?:json|ya?ml|toml|ini|txt|xml|properties|conf|cfg)$|^credentials?$|service[-_]?account[^/]*\.json$|\.tfvars\.json$/;
-var SAFE_COPY = /\.(?:example|sample|template|dist|defaults?)$|[._-](?:example|sample|template)\.[^.]+$/;
+var SECRET_PATH = /(?:^|\/)\.docker\/config\.json$|(?:^|\/)\.kube\/config$|(?:^|\/)\.aws\/(?:credentials|config)$|(?:^|\/)\.ssh\/[^/]+$/;
+var CODE = /\.(?:[cm]?[jt]sx?|py|rb|go|java|kts?|rs|php|cs|swift|scala|dart|vue|svelte|lua|sh)$/;
+var ENV_FILE = /^\.env(?:[-_.].*)?$|^\.?[^/]+\.env(?:\.[^./]+)?$/;
+var SECRET_FILE = /(?:^|[._-])(?:secrets?|credentials?)(?:[._-][^/]*)?\.(?:json|ya?ml|toml|ini|txt|xml|properties|conf|cfg)$/;
+var SERVICE_ACCOUNT = /(?:^|[._-])service[-_]?account(?:[-_](?:key|keys|creds?|credentials|[0-9a-f]{6,}))*\.json$/;
+var SAFE_COPY = /[._-](?:example|sample|template|dist|defaults?)(?:\.[^.]+)?$/;
+var BACKUP = /(?:\.(?:bak|backup|old|orig|save|swp)|~)+$/;
 function isSecretPath(p) {
-  const name = (p.split("/").pop() ?? "").toLowerCase();
-  if (SAFE_COPY.test(name)) return false;
-  return ENV_FILE.test(name) || SECRET_NAMES.has(name) || SECRET_EXT.test(name) || SECRET_FILE.test(name);
+  const full = p.toLowerCase();
+  if (SECRET_PATH.test(full)) return true;
+  const name = (full.split("/").pop() ?? "").replace(BACKUP, "");
+  if (SECRET_NAMES.has(name) || SECRET_EXT.test(name)) return true;
+  const sharedCopy = SAFE_COPY.test(name);
+  if (ENV_FILE.test(name) && !CODE.test(name)) return !sharedCopy;
+  if (SECRET_FILE.test(name) || SERVICE_ACCOUNT.test(name)) return !sharedCopy;
+  return false;
+}
+function unquote(p) {
+  if (!p.startsWith('"')) return p;
+  const bytes = [];
+  const body = p.slice(1, -1);
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c !== "\\") {
+      bytes.push(...Buffer.from(c, "utf8"));
+      continue;
+    }
+    const n = body[++i];
+    if (/[0-7]/.test(n)) {
+      bytes.push(parseInt(body.slice(i, i + 3), 8));
+      i += 2;
+    } else bytes.push({ n: 10, t: 9, r: 13, '"': 34, "\\": 92, a: 7, b: 8, f: 12, v: 11 }[n] ?? n.charCodeAt(0));
+  }
+  return Buffer.from(bytes).toString("utf8");
 }
 function chunkPaths(chunk) {
-  const m = chunk.match(/^diff --git "?a\/(.+?)"? "?b\/(.+?)"?$/m);
-  return m ? [m[1], m[2]] : [];
+  const out = /* @__PURE__ */ new Set();
+  const minus = /^--- (?:"?a\/.*|\/dev\/null)$/m.exec(chunk);
+  const plus = /^\+\+\+ (?:"?b\/.*|\/dev\/null)$/m.exec(chunk);
+  for (const m of [minus, plus]) {
+    if (!m) continue;
+    const raw = m[0].slice(4);
+    if (raw !== "/dev/null") out.add(unquote(raw.replace(/\t$/, "")).replace(/^[ab]\//, ""));
+  }
+  if (out.size > 0) return [...out];
+  const header = /^diff --git (.+)$/m.exec(chunk)?.[1];
+  if (!header) return [];
+  if (header.startsWith('"')) {
+    const m = /^("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*"|.+)$/.exec(header);
+    if (!m) return [];
+    return [.../* @__PURE__ */ new Set([unquote(m[1]).slice(2), unquote(m[2]).slice(2)])];
+  }
+  const half = (header.length - 1) / 2;
+  if (Number.isInteger(half) && header[half] === " ") {
+    const a = header.slice(0, half);
+    const b = header.slice(half + 1);
+    if (a.startsWith("a/") && b.startsWith("b/") && a.slice(2) === b.slice(2)) return [a.slice(2)];
+  }
+  return [];
 }
 var LINK_MODES = /* @__PURE__ */ new Set(["120000", "160000"]);
 async function changedEntries(repo, from, to) {
@@ -429,20 +478,23 @@ async function collectChanges(dir, scope, { only } = {}) {
     files.push({ path: p, content: read });
   }
   const chunks = scope === "committed" ? await diffChunks(repo, base, "HEAD") : scope === "all" ? await diffChunks(repo, base) : await diffChunks(repo, "HEAD");
-  let diff = chunks.filter((c) => c.paths.some(keep) && !c.paths.some((p) => large.has(p))).map((c) => c.text).join("");
-  for (const f of files) if (untrackedSet.has(f.path)) diff += newFileDiff(f.path, f.content);
+  const parts = chunks.filter((c) => c.paths.some(keep) && !c.paths.some((p) => large.has(p)));
+  for (const f of files) if (untrackedSet.has(f.path)) parts.push({ paths: [f.path], text: newFileDiff(f.path, f.content) });
+  for (const c of parts) if (c.text.length > MAX_FILE_DIFF) for (const p of c.paths) large.add(p);
+  const diff = parts.filter((c) => !c.paths.some((p) => large.has(p))).map((c) => c.text).join("");
+  const sentFiles = files.filter((f) => !large.has(f.path));
   if (diff.length > MAX_DIFF_CHARS) {
     throw tooLargeDiff();
   }
   const leftOutLarge = [...large].sort();
-  if (diff.trim() === "" && files.length === 0) {
+  if (diff.trim() === "") {
     const notes = [
       leftOut.length > 0 ? ` Files that look like they hold secrets are never sent: ${leftOut.join(", ")}.` : "",
-      leftOutLarge.length > 0 ? ` Files over 5 MB are left out: ${leftOutLarge.join(", ")}.` : ""
+      leftOutLarge.length > 0 ? ` Files too large to review are left out: ${leftOutLarge.join(", ")}.` : ""
     ].join("");
     throw new ChangeError(notes ? `${NOTHING}.${notes}` : NOTHING);
   }
-  const input = { remotes: remoteList, scope, baseSha: base, diff, files };
+  const input = { remotes: remoteList, scope, baseSha: base, diff, files: sentFiles };
   if (Buffer.byteLength(JSON.stringify(input), "utf8") > MAX_BYTES) {
     throw new ChangeError("These changes are too large to send for review (over 5 MB). Review fewer files at a time.");
   }
@@ -452,59 +504,91 @@ var tooLargeDiff = () => new ChangeError(
   `These changes are too large to review (over ${MAX_DIFF_CHARS.toLocaleString("en-US")} characters of diff). Review fewer files at a time.`
 );
 var hashOf = (data) => crypto2.createHash("sha256").update(data).digest("hex");
-async function fileState(root, p) {
-  try {
-    const st = await fs2.lstat(path2.join(root, p));
-    if (!st.isFile()) return st.isSymbolicLink() ? "link" : "other";
-    return st.size > MAX_BYTES ? `size:${st.size}:${st.mtimeMs}` : hashOf(await fs2.readFile(path2.join(root, p)));
-  } catch {
-    return "missing";
+async function workingStates(repo, paths) {
+  const out = {};
+  const regular = [];
+  for (const p of paths) {
+    try {
+      const st = await fs2.lstat(path2.join(repo.root, p));
+      if (st.isFile()) regular.push(p);
+      else out[p] = st.isSymbolicLink() ? "link" : "other";
+    } catch {
+      out[p] = "missing";
+    }
   }
+  for (let i = 0; i < regular.length; i += 100) {
+    const group = regular.slice(i, i + 100);
+    const r = await git(repo, ["hash-object", "--", ...group]);
+    const ids = r.code === 0 ? text(r).split("\n").map((l) => l.trim()) : [];
+    for (const [k, p] of group.entries()) {
+      if (ids[k]) out[p] = ids[k];
+      else {
+        const one = await git(repo, ["hash-object", "--", p]);
+        out[p] = one.code === 0 ? text(one).trim() : "missing";
+      }
+    }
+  }
+  return out;
+}
+async function commitStates(repo, sha, paths) {
+  const out = Object.fromEntries(paths.map((p) => [p, "missing"]));
+  if (!sha) return out;
+  for (let i = 0; i < paths.length; i += 100) {
+    const r = await git(repo, ["ls-tree", "-z", "--full-tree", sha, "--", ...paths.slice(i, i + 100)]);
+    if (r.code !== 0) continue;
+    for (const entry of text(r).split("\0")) {
+      const m = /^(\d+) (\w+) (\w+)\t(.+)$/s.exec(entry);
+      if (m) out[m[4]] = m[1] === "120000" ? "link" : m[2] === "blob" ? m[3] : "other";
+    }
+  }
+  return out;
 }
 async function snapshot(dir) {
   const repo = await openRepo(dir);
   const head = await git(repo, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
   const headSha = head.code === 0 ? text(head).trim() : null;
   const st = await git(repo, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]);
-  const files = {};
+  const dirty = [];
   if (st.code === 0) {
-    for (const entry of text(st).split("\0")) {
-      if (entry.length < 4) continue;
-      const p = entry.slice(3);
-      files[p] = await fileState(repo.root, p);
-    }
+    for (const entry of text(st).split("\0")) if (entry.length >= 4) dirty.push(entry.slice(3));
   }
+  const files = await workingStates(repo, dirty);
   const fingerprint = hashOf(JSON.stringify([headSha, Object.entries(files).sort()]));
   return { root: repo.root, head: headSha, files, fingerprint };
 }
 var CLOCK_SLACK_S = 120;
-async function taskCommits(repo, before, startedAt) {
-  if (!before.head || !before.headNow || before.head === before.headNow) return [];
-  const ancestor = await git(repo, ["merge-base", "--is-ancestor", before.head, before.headNow]);
-  if (ancestor.code !== 0) return [];
-  const log = await git(repo, ["log", "--format=%H %ct", `${before.head}..${before.headNow}`]);
+async function taskCommits(repo, oldHead, newHead, startedAt) {
+  if (!oldHead || !newHead || oldHead === newHead) return [];
+  const log = await git(repo, ["log", "--format=%H %ct %ce", "--cherry-pick", "--right-only", "--no-merges", `${oldHead}...${newHead}`]);
   if (log.code !== 0) return [];
   const since = Math.floor(startedAt / 1e3) - CLOCK_SLACK_S;
-  return text(log).split("\n").map((l) => l.trim().split(" ")).filter(([sha, t]) => sha && Number(t) >= since).map(([sha]) => sha);
+  const recent = text(log).split("\n").map((l) => l.trim().split(" ")).filter(([sha, t]) => sha && Number(t) >= since);
+  if (recent.length === 0) return [];
+  const local = await git(repo, ["rev-list", newHead, "--not", oldHead, "--remotes"]);
+  const notOnRemote = new Set(local.code === 0 ? text(local).split("\n").map((l) => l.trim()).filter(Boolean) : []);
+  const ident = await git(repo, ["var", "GIT_COMMITTER_IDENT"]);
+  const myEmail = ident.code === 0 ? (/<([^>]*)>/.exec(text(ident))?.[1] ?? "").toLowerCase() : "";
+  return recent.filter(([sha, , ce]) => notOnRemote.has(sha) || myEmail && (ce ?? "").toLowerCase() === myEmail).map(([sha]) => sha);
 }
 async function changedByTask(dir, before, startedAt) {
   const repo = await openRepo(dir);
   const now = await snapshot(dir);
+  if (!before?.files || typeof before.files !== "object") return { paths: [], committed: false, now, unknownStart: true };
+  const was = before.files;
+  const candidates = [.../* @__PURE__ */ new Set([...Object.keys(was), ...Object.keys(now.files)])];
+  const wasClean = await commitStates(repo, before.head, candidates.filter((p) => !(p in was)));
+  const nowClean = await commitStates(repo, now.head, candidates.filter((p) => !(p in now.files)));
   const paths = /* @__PURE__ */ new Set();
-  const was = before.files ?? {};
-  for (const p of /* @__PURE__ */ new Set([...Object.keys(was), ...Object.keys(now.files)])) {
-    if ((was[p] ?? "clean") !== (now.files[p] ?? "clean")) paths.add(p);
+  for (const p of candidates) {
+    const a = p in was ? was[p] : wasClean[p];
+    const b = p in now.files ? now.files[p] : nowClean[p];
+    if (a !== b) paths.add(p);
   }
-  const commits = await taskCommits(repo, { head: before.head, headNow: now.head }, startedAt);
-  const committed = /* @__PURE__ */ new Set();
+  const commits = await taskCommits(repo, before.head, now.head, startedAt);
   for (const sha of commits) {
-    const r = await git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--no-renames", sha]);
-    if (r.code === 0) for (const p of text(r).split("\0").filter(Boolean)) committed.add(p);
+    const r = await git(repo, ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", "--no-renames", sha]);
+    if (r.code === 0) for (const p of text(r).split("\0").filter(Boolean)) paths.add(p);
   }
-  if (before.head !== now.head) {
-    for (const p of [...paths]) if (!(p in now.files) && !committed.has(p)) paths.delete(p);
-  }
-  for (const p of committed) paths.add(p);
   return { paths: [...paths].sort(), committed: commits.length > 0, now };
 }
 
@@ -800,6 +884,14 @@ function finishMessage(review, what, usageText) {
     const fix = c.critical + c.major > 0 ? "$codzee:fix to fix the critical and major ones" : "$codzee:fix minor to fix them";
     lines.push("", `$codzee:show for the full details \xB7 ${fix}`);
   }
+  const notSent = [
+    ...(review.leftOut ?? []).map((p) => `${p} (looks like a secret)`),
+    ...(review.leftOutLarge ?? []).map((p) => `${p} (too large)`)
+  ];
+  if (notSent.length > 0) {
+    const more = notSent.length > 3 ? `, and ${notSent.length - 3} more` : "";
+    lines.push(`Not reviewed: ${notSent.slice(0, 3).join(", ")}${more}.`);
+  }
   if (usageText) lines.push(`${usageText}.`);
   return lines.join("\n");
 }
@@ -855,7 +947,7 @@ async function main() {
   if (!turn.edited && !turn.ranBash) return;
   const task = await changedByTask(cwd, turn, turn.startedAt ?? turn.at ?? Date.now());
   saveTurn(session, { ...baseline(task.now), edited: false, ranBash: false, startedAt: Date.now() });
-  if (task.paths.length === 0) return;
+  if (task.unknownStart || task.paths.length === 0) return;
   const scope = task.committed ? "all" : "uncommitted";
   const what = task.committed ? "this task's changes and commits" : "this task's changes";
   let result;

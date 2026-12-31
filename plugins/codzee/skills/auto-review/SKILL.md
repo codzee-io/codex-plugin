@@ -10,9 +10,9 @@ Never spend one without a reason. If the user typed `$codzee:review`, follow tha
 
 What a Codzee review sends: the diff and the changed files. Files whose names show they usually hold secrets
 (`.env`, `prod.env`, `*.pem`, `*.key`, `id_rsa`, `.npmrc`, `credentials.json`, `secrets.yml`, `*.tfvars`, …), binary
-files, symlinks and files over 5 MB are left out by the plugin, so an untracked `.env` is not a reason to hold off.
+files, symlinks and files too large to review (over 5 MB, or a diff over 100,000 characters) are left out by the plugin, so an untracked `.env` is not a reason to hold off.
 The filter goes by file name only: a password written into a normal source file is sent with that file.
-The result lists the files it left out in `files_left_out_as_secrets` and `files_left_out_over_5_mb`.
+The result lists the files it left out in `files_left_out_as_secrets` and `files_left_out_too_large`.
 
 1. Call the Codzee `get_settings` tool with `path` set to the absolute path of the current working directory
    (settings can differ per repository).

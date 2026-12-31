@@ -191,3 +191,36 @@ test("waiting for sign-in twice at once polls Codzee once, and both calls are si
   assert.equal(b.json().signed_in, true);
   assert.equal(polls, 3);
 });
+
+test("an expired code doesn't report the old sign-in as a new one", async (t) => {
+  const start = { deviceCode: "d".repeat(43), userCode: "WDJB-MJHT", interval: 1, expiresIn: 600 };
+  const s = await startServer(t, {
+    signedIn: true,
+    answers: {
+      "POST /api/editor/device/start": (r) => ({ ...start, verificationUri: "http://" + r.headers.host + "/activate" }),
+      "POST /api/editor/device/token": [400, { error: "expired_token" }],
+    },
+  });
+  await s.call("sign_in");
+  const r = await s.call("wait_for_sign_in");
+  assert.equal(r.error, true);
+  assert.match(r.text[0], /expired/);
+});
+
+test("a newer sign-in stops the wait for the older code", async (t) => {
+  let n = 0;
+  const s = await startServer(t, {
+    answers: {
+      "POST /api/editor/device/start": (r) => ({ deviceCode: String(++n).repeat(43), userCode: "CODE-000" + n, interval: 1, expiresIn: 600, verificationUri: "http://" + r.headers.host + "/activate" }),
+      "POST /api/editor/device/token": (r) => (r.body.deviceCode.startsWith("2") ? { token: TOKEN } : [400, { error: "authorization_pending" }]),
+    },
+  });
+  await s.call("sign_in");
+  const first = s.call("wait_for_sign_in");
+  await new Promise((r) => setTimeout(r, 300));
+  await s.call("sign_in");
+  const older = await first;
+  assert.equal(older.error, true);
+  assert.match(older.text[0], /newer sign-in/);
+  assert.equal((await s.call("wait_for_sign_in")).json().signed_in, true);
+});

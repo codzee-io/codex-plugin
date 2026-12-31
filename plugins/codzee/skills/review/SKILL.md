@@ -30,7 +30,7 @@ Do not change any file in this skill. `path` is always the absolute path of the 
    found" for a failed review. Stop.
 4. Show the findings grouped by severity (critical, major, minor), each with `file:line`, the category,
    what's wrong, and the suggested fix if there is one. If there are none, say "No issues found."
-5. If `files_left_out_as_secrets` or `files_left_out_over_5_mb` is present, say those files were not sent.
+5. If `files_left_out_as_secrets` or `files_left_out_too_large` is present, say those files were not sent.
 6. End with the `reviews_left` line (and say no review was used if `reused_previous_review` is true),
    then, if there are findings, ask whether to fix them (`$codzee:fix`). If there are only minor findings, say that
    fixing them is optional, except security or data loss ones, which are worth fixing, and that a review after

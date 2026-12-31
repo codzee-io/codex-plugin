@@ -14,8 +14,9 @@ const RATE_LIMIT_WAIT_MS = 10_000;
 export class ReviewError extends Error {}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// The same changes give the same hash whatever the scope that collected them, so a review
-// on finish followed by $codzee:review of the same changes doesn't spend a second review.
+// The same changes give the same hash whatever the scope that collected them, so asking for
+// "all" when there are only uncommitted changes reuses the "uncommitted" review. (Review on
+// finish sends only the task's files, so it matches a full review only when the task made all the changes.)
 const hashInput = ({ remotes, baseSha, diff, files }) =>
   crypto.createHash("sha256").update(JSON.stringify({ remotes, baseSha, diff, files })).digest("hex");
 
@@ -168,6 +169,14 @@ export function finishMessage(review, what, usageText) {
   if (findings.length > 0) {
     const fix = c.critical + c.major > 0 ? "$codzee:fix to fix the critical and major ones" : "$codzee:fix minor to fix them";
     lines.push("", `$codzee:show for the full details · ${fix}`);
+  }
+  const notSent = [
+    ...(review.leftOut ?? []).map((p) => `${p} (looks like a secret)`),
+    ...(review.leftOutLarge ?? []).map((p) => `${p} (too large)`),
+  ];
+  if (notSent.length > 0) {
+    const more = notSent.length > 3 ? `, and ${notSent.length - 3} more` : "";
+    lines.push(`Not reviewed: ${notSent.slice(0, 3).join(", ")}${more}.`);
   }
   if (usageText) lines.push(`${usageText}.`);
   return lines.join("\n");
