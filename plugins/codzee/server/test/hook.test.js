@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { fakeCodzee, filesIn, git, makeRepo, startBranch, tempDir, TOKEN, write } from "./helpers.js";
 
 const HOOK = fileURLToPath(new URL("../dist/hook.js", import.meta.url));
+const { COMING } = await import("../src/hook-text.js");
 const FINDING = { file: "app.js", line: 2, startLine: null, severity: "major", category: "correctness", body: "Wrong value", suggestion: null };
 const done = (findings) => ({ status: "done", summary: "", message: null, findings });
 
@@ -26,22 +27,20 @@ async function setup(t, { on = { reviewOnFinish: true }, signedIn = true, review
       let out = "";
       child.stdout.on("data", (d) => (out += d));
       child.stderr.on("data", (d) => (out += d));
-      child.on("close", (code) => resolve({ code, out, message: out ? JSON.parse(out).systemMessage : undefined, keys: out ? Object.keys(JSON.parse(out)) : [] }));
+      child.on("close", (code) => resolve(event === "prompt" ? { code, out } : { code, out, message: out ? JSON.parse(out).systemMessage : undefined, keys: out ? Object.keys(JSON.parse(out)) : [] }));
       child.stdin.end(JSON.stringify({ session_id: "s1", turn_id: "t1", cwd: root, ...more }));
     });
   const patch = () => run("tool", { tool_name: "apply_patch", tool_input: { command: "*** Begin Patch\n*** End Patch" } });
   const shell = () => run("tool", { tool_name: "Bash", tool_input: { command: "sed -i x" } });
-  return { codzee, home, root, run, patch, shell, edit: (text) => write(root, "app.js", `one\n${text}\nthree\n`) };
+  return { codzee, home, root, run, patch, shell, prompt: () => run("prompt"), edit: (text) => write(root, "app.js", `one\n${text}\nthree\n`) };
 }
 
 test("a task in which Codex edited files gets one review, shown to the user only", async (t) => {
   const s = await setup(t);
-  assert.equal((await s.run("prompt")).out, "");
+  // Codex is asked to say in its answer that a review will follow, if it changes files.
+  assert.equal((await s.prompt()).out, COMING);
   s.edit("two!");
-  // At the first edit only, the user is told a review will follow.
-  const first = await s.patch();
-  assert.deepEqual(first.keys, ["systemMessage"]);
-  assert.match(first.message, /^Codzee will review this task's changes when Codex finishes\./);
+  assert.equal((await s.patch()).out, "");
   s.edit("three!");
   assert.equal((await s.patch()).out, "");
   assert.equal((await s.shell()).out, "");
@@ -64,39 +63,35 @@ test("a task in which Codex edited files gets one review, shown to the user only
   assert.equal(s.codzee.started()[0].body.scope, "uncommitted");
 
   assert.equal((await s.run("stop")).out, "");
-  // A next task that changes nothing: no notice for a shell command alone.
+  // A next task that changes nothing.
   await s.run("prompt");
-  assert.equal((await s.shell()).out, "");
+  await s.shell();
   assert.equal((await s.run("stop")).out, "");
-  // The notice comes again in the next task that edits a file.
-  await s.run("prompt");
-  assert.match((await s.patch()).message, /^Codzee will review/);
   assert.equal(s.codzee.started().length, 1);
 });
 
-test("no 'a review will follow' note while the account has no reviews left", async (t) => {
+test("Codex isn't asked to announce a review while the account has no reviews left", async (t) => {
   const s = await setup(t);
   s.codzee.answers["GET /api/editor/me"] = { ...s.codzee.answers["GET /api/editor/me"], left: 0, used: 20, resetsAt: new Date(Date.now() + 86_400_000).toISOString() };
-  await s.run("prompt");
+  assert.equal((await s.prompt()).out, COMING); // not known yet
   s.edit("two!");
-  assert.match((await s.patch()).message, /^Codzee will review/); // not known yet
+  await s.patch();
   assert.match((await s.run("stop")).message, /No editor reviews left/);
-  await s.run("prompt");
+  assert.equal((await s.prompt()).out, ""); // known now
   s.edit("two!!");
-  assert.equal((await s.patch()).out, ""); // known now: no note
-  // Reviews again (a new month, or another plan): the note comes back after the next check.
+  await s.patch();
+  // Reviews again (a new month, or another plan): asked again after the next check.
   s.codzee.answers["GET /api/editor/me"] = { ...s.codzee.answers["GET /api/editor/me"], left: 3 };
   await s.run("stop");
-  await s.run("prompt");
+  assert.equal((await s.prompt()).out, COMING);
   s.edit("two!!!");
-  assert.match((await s.patch()).message, /^Codzee will review/);
+  await s.patch();
   // Another account isn't affected by the first one's "none left".
   s.codzee.answers["GET /api/editor/me"] = { ...s.codzee.answers["GET /api/editor/me"], left: 0 };
   await s.run("stop");
+  assert.equal((await s.prompt()).out, "");
   fs.writeFileSync(path.join(s.home, "token"), TOKEN.slice(0, -1) + (TOKEN.endsWith("a") ? "b" : "a"));
-  await s.run("prompt");
-  s.edit("two!!!!");
-  assert.match((await s.patch()).message, /^Codzee will review/);
+  assert.equal((await s.prompt()).out, COMING);
 });
 
 test("a change made by a shell command and committed is reviewed with its commit", async (t) => {

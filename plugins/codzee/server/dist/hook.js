@@ -951,10 +951,13 @@ function finishMessage(review, what, usageText) {
   return lines.join("\n");
 }
 
+// src/hook-text.js
+var COMING_LINE = "Codzee is reviewing these changes now. The findings appear below in about a minute.";
+var COMING = `Codzee review on finish is on for this repository. If you create, change or delete any file in this task, end your final answer with this line, as it is: "${COMING_LINE}" If you change no file, don't write it.`;
+
 // src/hook.js
 var WAIT_MS = Math.min(Number(process.env.CODZEE_FINISH_WAIT_MS) || 12e4, 17e4);
 var EDIT_TOOLS = /* @__PURE__ */ new Set(["apply_patch"]);
-var COMING = "Codzee will review this task's changes when Codex finishes. The findings appear here about a minute later.";
 async function readStdin() {
   let data = "";
   for await (const chunk of process.stdin) data += chunk;
@@ -988,8 +991,9 @@ async function main() {
   const session = input.session_id;
   if (event === "prompt") {
     const running = getTurn(session);
-    if (running && running.root === repo.root && running.files && (running.edited || running.ranBash)) return;
-    saveTurn(session, { ...baseline(await snapshot(cwd)), edited: false, ranBash: false, startedAt: Date.now() });
+    const keep = running && running.root === repo.root && running.files && (running.edited || running.ranBash);
+    if (!keep) saveTurn(session, { ...baseline(await snapshot(cwd)), edited: false, ranBash: false, startedAt: Date.now() });
+    if (!noReviewsLeft(token)) await new Promise((r) => process.stdout.write(COMING, r));
     return;
   }
   const turn = getTurn(session);
@@ -999,10 +1003,7 @@ async function main() {
     if (EDIT_TOOLS.has(name)) turn.edited = true;
     else if (name === "Bash") turn.ranBash = true;
     else return;
-    const tell = turn.edited && !turn.told && !noReviewsLeft(token);
-    if (tell) turn.told = true;
     saveTurn(session, turn);
-    if (tell) await say({ systemMessage: COMING });
     return;
   }
   if (event !== "stop" || input.stop_hook_active) return;
@@ -1039,6 +1040,3 @@ ${usageText}.` : "";
 }
 main().catch(() => {
 }).finally(() => process.exit(0));
-export {
-  COMING
-};

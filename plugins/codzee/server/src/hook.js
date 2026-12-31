@@ -1,28 +1,25 @@
 // Hooks for "review on finish" (off by default; can be turned on per repository).
 //
-//   node hook.js prompt   UserPromptSubmit: remember the working tree (and HEAD) when a task starts.
+//   node hook.js prompt   UserPromptSubmit: remember the working tree (and HEAD) when a task starts,
+//                         and ask Codex to say in its answer that a review follows if it changes files.
 //   node hook.js tool     PostToolUse: remember that Codex itself edited files or ran a command.
-//                         At the task's first file edit, tell the user a review will follow.
 //   node hook.js stop     Stop: if Codex changed code during the task, run ONE Codzee review
 //                         of the files the task changed, and show a short list of findings.
 //
 // Never reviews after each edit, never the user's own changes from before the task, never
 // for a branch switch, pull or rebase, never twice for the same changes, and never blocks
-// Codex. Prints nothing else unless it has something to report.
+// Codex. Shows the user nothing unless it has something to report.
 import { getSettings, getToken, getTurn, saveTurn, markHooksRan, noReviewsLeft } from "./store.js";
 import { VERSION } from "./config.js";
 import { snapshot, changedByTask, openRepo, NOTHING } from "./changes.js";
 import { runReview, finishMessage } from "./review.js";
+import { COMING } from "./hook-text.js";
 
 // How long the end of a task may wait for the review. After that the user is told
 // the review is still running and how to see it later. hooks.json allows 180 s.
 const WAIT_MS = Math.min(Number(process.env.CODZEE_FINISH_WAIT_MS) || 120_000, 170_000);
 // Codex reports every file edit as apply_patch, and every shell command as Bash.
 const EDIT_TOOLS = new Set(["apply_patch"]);
-// Shown once per task, at Codex's first file edit: the findings come after Codex's answer,
-// so without it the user may think the task is over and leave before they arrive.
-export const COMING =
-  "Codzee will review this task's changes when Codex finishes. The findings appear here about a minute later.";
 
 async function readStdin() {
   let data = "";
@@ -65,9 +62,12 @@ async function main() {
 
   if (event === "prompt") {
     const running = getTurn(session);
-    if (running && running.root === repo.root && running.files && (running.edited || running.ranBash)) return;
-    saveTurn(session, { ...baseline(await snapshot(cwd)), edited: false, ranBash: false, startedAt: Date.now() });
-    return; // stdout must stay empty: it would be added to Codex's context
+    const keep = running && running.root === repo.root && running.files && (running.edited || running.ranBash);
+    if (!keep) saveTurn(session, { ...baseline(await snapshot(cwd)), edited: false, ranBash: false, startedAt: Date.now() });
+    // Codex adds this output to its context. Not while the account has no reviews left (known
+    // from the last time Codzee reported the usage): no review would follow.
+    if (!noReviewsLeft(token)) await new Promise((r) => process.stdout.write(COMING, r));
+    return;
   }
 
   const turn = getTurn(session);
@@ -78,12 +78,7 @@ async function main() {
     if (EDIT_TOOLS.has(name)) turn.edited = true;
     else if (name === "Bash") turn.ranBash = true;
     else return;
-    // Only for file edits: a shell command is often just a read. Not while the account has no
-    // reviews left (known from the last time Codzee was asked): no review would follow.
-    const tell = turn.edited && !turn.told && !noReviewsLeft(token);
-    if (tell) turn.told = true;
     saveTurn(session, turn);
-    if (tell) await say({ systemMessage: COMING });
     return;
   }
 
