@@ -74,6 +74,31 @@ test("a task in which Codex edited files gets one review, shown to the user only
   assert.equal(s.codzee.started().length, 1);
 });
 
+test("no 'a review will follow' note while the account has no reviews left", async (t) => {
+  const s = await setup(t);
+  s.codzee.answers["GET /api/editor/me"] = { ...s.codzee.answers["GET /api/editor/me"], left: 0, used: 20, resetsAt: new Date(Date.now() + 86_400_000).toISOString() };
+  await s.run("prompt");
+  s.edit("two!");
+  assert.match((await s.patch()).message, /^Codzee will review/); // not known yet
+  assert.match((await s.run("stop")).message, /No editor reviews left/);
+  await s.run("prompt");
+  s.edit("two!!");
+  assert.equal((await s.patch()).out, ""); // known now: no note
+  // Reviews again (a new month, or another plan): the note comes back after the next check.
+  s.codzee.answers["GET /api/editor/me"] = { ...s.codzee.answers["GET /api/editor/me"], left: 3 };
+  await s.run("stop");
+  await s.run("prompt");
+  s.edit("two!!!");
+  assert.match((await s.patch()).message, /^Codzee will review/);
+  // Another account isn't affected by the first one's "none left".
+  s.codzee.answers["GET /api/editor/me"] = { ...s.codzee.answers["GET /api/editor/me"], left: 0 };
+  await s.run("stop");
+  fs.writeFileSync(path.join(s.home, "token"), TOKEN.slice(0, -1) + (TOKEN.endsWith("a") ? "b" : "a"));
+  await s.run("prompt");
+  s.edit("two!!!!");
+  assert.match((await s.patch()).message, /^Codzee will review/);
+});
+
 test("a change made by a shell command and committed is reviewed with its commit", async (t) => {
   const s = await setup(t, { review: done([]) });
   await s.run("prompt");

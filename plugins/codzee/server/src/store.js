@@ -142,6 +142,24 @@ export function markHooksRan(event, version) {
   writeJSON(hooksSeenFile(), { version, events: { ...events, [event]: Date.now() } });
 }
 
+// No reviews left -----------------------------------------------------------------
+// { account, until }: the signed-in account had none left, until its monthly reset. Lets the
+// tool hook, which may take only 10 s, skip the "a review will follow" note without asking
+// Codzee. Kept per account (a hash of its token), so another sign-in isn't affected.
+const noneLeftFile = () => path.join(HOME, "no-reviews-left.json");
+
+export function noteReviewsLeft(token, me) {
+  if (!token || !me) return;
+  const until = Date.parse(me.resetsAt);
+  if (me.left <= 0 && Number.isFinite(until)) writeJSON(noneLeftFile(), { account: key(token), until });
+  else if (me.left > 0) fs.rmSync(noneLeftFile(), { force: true });
+}
+
+export function noReviewsLeft(token) {
+  const n = readJSON(noneLeftFile(), null);
+  return Boolean(token && n && n.account === key(token) && n.until > Date.now());
+}
+
 // Device sign-in in progress ---------------------------------------------------
 // { deviceCode, userCode, url, interval, expiresAt }. The device code is a secret: 0600 file.
 const pendingFile = () => path.join(HOME, "pending-sign-in.json");

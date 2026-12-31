@@ -5,7 +5,7 @@
 import crypto from "node:crypto";
 import { api, usageLine, NOT_SIGNED_IN } from "./api.js";
 import { collectChanges } from "./changes.js";
-import { getToken, getLastReview, saveLastReview } from "./store.js";
+import { getToken, getLastReview, saveLastReview, noteReviewsLeft } from "./store.js";
 
 const POLL_MS = 5_000;
 const NETWORK_RETRIES = 6;
@@ -84,17 +84,20 @@ export async function runReview({ dir, scope, maxWaitMs, only }) {
   if (last && last.inputHash === inputHash) {
     if (last.status === "done") {
       const usage = await getUsage(token).catch(() => null);
+      noteReviewsLeft(token, usage);
       return { review: last, usage, usageText: usageLine(usage), cached: true };
     }
     if (last.status === "running") {
       const review = await waitForReview(token, last.id, maxWaitMs);
       const rec = record(root, last.scope ?? scope, last.id, inputHash, review, leftOut, leftOutLarge);
       const usage = await getUsage(token).catch(() => null);
+      noteReviewsLeft(token, usage);
       return { review: rec, usage, usageText: usageLine(usage), cached: false };
     }
   }
 
   const before = await getUsage(token);
+  noteReviewsLeft(token, before);
   if (before.left <= 0) {
     throw new ReviewError(`No editor reviews left. ${usageLine(before)}.`);
   }
@@ -107,6 +110,7 @@ export async function runReview({ dir, scope, maxWaitMs, only }) {
   const review = await waitForReview(token, id, maxWaitMs);
   const rec = record(root, scope, id, inputHash, review, leftOut, leftOutLarge);
   const usage = await getUsage(token).catch(() => null);
+  noteReviewsLeft(token, usage);
   return { review: rec, usage, usageText: usageLine(usage), cached: false };
 }
 

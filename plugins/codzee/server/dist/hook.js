@@ -89,6 +89,17 @@ function markHooksRan(event, version) {
   const events = seen?.version === version && seen.events && typeof seen.events === "object" ? seen.events : {};
   writeJSON(hooksSeenFile(), { version, events: { ...events, [event]: Date.now() } });
 }
+var noneLeftFile = () => path.join(HOME, "no-reviews-left.json");
+function noteReviewsLeft(token, me) {
+  if (!token || !me) return;
+  const until = Date.parse(me.resetsAt);
+  if (me.left <= 0 && Number.isFinite(until)) writeJSON(noneLeftFile(), { account: key(token), until });
+  else if (me.left > 0) fs.rmSync(noneLeftFile(), { force: true });
+}
+function noReviewsLeft(token) {
+  const n = readJSON(noneLeftFile(), null);
+  return Boolean(token && n && n.account === key(token) && n.until > Date.now());
+}
 
 // src/config.js
 var DEFAULT_API = "https://api.codzee.io";
@@ -856,16 +867,19 @@ async function runReview({ dir, scope, maxWaitMs, only }) {
   if (last && last.inputHash === inputHash) {
     if (last.status === "done") {
       const usage2 = await getUsage(token).catch(() => null);
+      noteReviewsLeft(token, usage2);
       return { review: last, usage: usage2, usageText: usageLine(usage2), cached: true };
     }
     if (last.status === "running") {
       const review2 = await waitForReview(token, last.id, maxWaitMs);
       const rec2 = record(root, last.scope ?? scope, last.id, inputHash, review2, leftOut, leftOutLarge);
       const usage2 = await getUsage(token).catch(() => null);
+      noteReviewsLeft(token, usage2);
       return { review: rec2, usage: usage2, usageText: usageLine(usage2), cached: false };
     }
   }
   const before = await getUsage(token);
+  noteReviewsLeft(token, before);
   if (before.left <= 0) {
     throw new ReviewError(`No editor reviews left. ${usageLine(before)}.`);
   }
@@ -876,6 +890,7 @@ async function runReview({ dir, scope, maxWaitMs, only }) {
   const review = await waitForReview(token, id, maxWaitMs);
   const rec = record(root, scope, id, inputHash, review, leftOut, leftOutLarge);
   const usage = await getUsage(token).catch(() => null);
+  noteReviewsLeft(token, usage);
   return { review: rec, usage, usageText: usageLine(usage), cached: false };
 }
 var ORDER = { critical: 0, major: 1, minor: 2 };
@@ -960,7 +975,8 @@ async function main() {
     } catch {
     }
   }
-  if (!getToken()) return;
+  const token = getToken();
+  if (!token) return;
   const cwd = input.cwd || process.cwd();
   let repo;
   try {
@@ -983,7 +999,7 @@ async function main() {
     if (EDIT_TOOLS.has(name)) turn.edited = true;
     else if (name === "Bash") turn.ranBash = true;
     else return;
-    const tell = turn.edited && !turn.told;
+    const tell = turn.edited && !turn.told && !noReviewsLeft(token);
     if (tell) turn.told = true;
     saveTurn(session, turn);
     if (tell) await say({ systemMessage: COMING });

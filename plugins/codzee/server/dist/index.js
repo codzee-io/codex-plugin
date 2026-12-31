@@ -37332,6 +37332,13 @@ var hooksSeenFile = () => path2.join(HOME, "hooks-seen.json");
 function getHooksSeen() {
   return readJSON(hooksSeenFile(), null);
 }
+var noneLeftFile = () => path2.join(HOME, "no-reviews-left.json");
+function noteReviewsLeft(token, me) {
+  if (!token || !me) return;
+  const until = Date.parse(me.resetsAt);
+  if (me.left <= 0 && Number.isFinite(until)) writeJSON(noneLeftFile(), { account: key(token), until });
+  else if (me.left > 0) fs2.rmSync(noneLeftFile(), { force: true });
+}
 var pendingFile = () => path2.join(HOME, "pending-sign-in.json");
 function getPendingSignIn() {
   const p = readJSON(pendingFile(), null);
@@ -37445,16 +37452,19 @@ async function runReview({ dir, scope, maxWaitMs, only }) {
   if (last && last.inputHash === inputHash) {
     if (last.status === "done") {
       const usage2 = await getUsage(token).catch(() => null);
+      noteReviewsLeft(token, usage2);
       return { review: last, usage: usage2, usageText: usageLine(usage2), cached: true };
     }
     if (last.status === "running") {
       const review2 = await waitForReview(token, last.id, maxWaitMs);
       const rec2 = record2(root, last.scope ?? scope, last.id, inputHash, review2, leftOut, leftOutLarge);
       const usage2 = await getUsage(token).catch(() => null);
+      noteReviewsLeft(token, usage2);
       return { review: rec2, usage: usage2, usageText: usageLine(usage2), cached: false };
     }
   }
   const before = await getUsage(token);
+  noteReviewsLeft(token, before);
   if (before.left <= 0) {
     throw new ReviewError(`No editor reviews left. ${usageLine(before)}.`);
   }
@@ -37465,6 +37475,7 @@ async function runReview({ dir, scope, maxWaitMs, only }) {
   const review = await waitForReview(token, id, maxWaitMs);
   const rec = record2(root, scope, id, inputHash, review, leftOut, leftOutLarge);
   const usage = await getUsage(token).catch(() => null);
+  noteReviewsLeft(token, usage);
   return { review: rec, usage, usageText: usageLine(usage), cached: false };
 }
 var ORDER = { critical: 0, major: 1, minor: 2 };

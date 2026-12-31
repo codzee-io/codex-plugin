@@ -9,7 +9,7 @@
 // Never reviews after each edit, never the user's own changes from before the task, never
 // for a branch switch, pull or rebase, never twice for the same changes, and never blocks
 // Codex. Prints nothing else unless it has something to report.
-import { getSettings, getToken, getTurn, saveTurn, markHooksRan } from "./store.js";
+import { getSettings, getToken, getTurn, saveTurn, markHooksRan, noReviewsLeft } from "./store.js";
 import { VERSION } from "./config.js";
 import { snapshot, changedByTask, openRepo, NOTHING } from "./changes.js";
 import { runReview, finishMessage } from "./review.js";
@@ -48,7 +48,8 @@ async function main() {
       markHooksRan(event, VERSION);
     } catch {}
   }
-  if (!getToken()) return;
+  const token = getToken();
+  if (!token) return;
 
   const cwd = input.cwd || process.cwd();
   let repo;
@@ -77,8 +78,9 @@ async function main() {
     if (EDIT_TOOLS.has(name)) turn.edited = true;
     else if (name === "Bash") turn.ranBash = true;
     else return;
-    // Only for file edits: a shell command is often just a read.
-    const tell = turn.edited && !turn.told;
+    // Only for file edits: a shell command is often just a read. Not while the account has no
+    // reviews left (known from the last time Codzee was asked): no review would follow.
+    const tell = turn.edited && !turn.told && !noReviewsLeft(token);
     if (tell) turn.told = true;
     saveTurn(session, turn);
     if (tell) await say({ systemMessage: COMING });
