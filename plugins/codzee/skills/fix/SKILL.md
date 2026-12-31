@@ -39,8 +39,8 @@ lowest to fix (default: `major`, which means critical and major). A word that is
    none, say so.
 6. Report what you fixed, what you skipped and why, what your own check corrected, the test result, and what is still
    open. If minor findings are left, say how many and that `$codzee:fix minor` fixes them.
-7. Do not start a new review to check the fixes, and never write that Codzee is reviewing these changes: a fix is
-   not reviewed. End with one of these:
+7. Do not start a new review to check the fixes. A `$codzee:fix` task is not reviewed: don't write that Codzee is
+   reviewing these changes, unless you were told in this task to end your answer with that line. End with one of these:
    - If the review had critical or major findings: a new `$codzee:review` is worth it to check those fixes
      (it uses 1 editor review).
    - If it had only minor findings: "Only minor problems were found, so you don't need another review. A new one
