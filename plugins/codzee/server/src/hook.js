@@ -11,7 +11,7 @@
 // Codex. Shows the user nothing unless it has something to report.
 import { getSettings, getToken, getTurn, saveTurn, markHooksRan, noReviewsLeft } from "./store.js";
 import { VERSION } from "./config.js";
-import { snapshot, changedByTask, openRepo, NOTHING } from "./changes.js";
+import { snapshot, changedByTask, taskLines, openRepo, NOTHING } from "./changes.js";
 import { runReview, finishMessage, onChangedLines } from "./review.js";
 import { COMING } from "./hook-text.js";
 
@@ -124,7 +124,8 @@ async function main() {
   // look ($codzee:show) or fix ($codzee:fix), and neither uses another review.
   // Only findings on lines the task changed: the review covers whole files, which can hold an
   // earlier task's or the user's own changes. $codzee:show still lists every finding.
-  const { kept, outside } = onChangedLines(review.findings, task.lines);
+  const lines = await taskLines(cwd, task, (review.findings ?? []).map((f) => f.file)).catch(() => ({}));
+  const { kept, outside } = onChangedLines(review.findings, lines);
   await say({ systemMessage: finishMessage({ ...review, findings: kept }, what, usageText, { outside }) });
 }
 

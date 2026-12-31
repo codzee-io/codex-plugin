@@ -519,20 +519,28 @@ var tooLargeDiff = () => new ChangeError(
   `These changes are too large to review (over ${MAX_DIFF_CHARS.toLocaleString("en-US")} characters of diff). Review fewer files at a time.`
 );
 var hashOf = (data) => crypto2.createHash("sha256").update(data).digest("hex");
+var KEEP_FILES = 200;
+var KEEP_BYTES = 20 * 1024 * 1024;
 async function workingStates(repo, paths) {
   const out = {};
   const keep = [];
   const hashOnly = [];
+  let bytes = 0;
   for (const p of paths) {
     try {
       const st = await fs2.lstat(path2.join(repo.root, p));
-      if (st.isFile()) (isSecretPath(p) || st.size > MAX_BYTES ? hashOnly : keep).push(p);
-      else out[p] = st.isSymbolicLink() ? "link" : "other";
+      if (!st.isFile()) {
+        out[p] = st.isSymbolicLink() ? "link" : "other";
+        continue;
+      }
+      const store = !isSecretPath(p) && st.size <= MAX_BYTES && keep.length < KEEP_FILES && bytes + st.size <= KEEP_BYTES;
+      if (store) bytes += st.size;
+      (store ? keep : hashOnly).push(p);
     } catch {
       out[p] = "missing";
     }
   }
-  for (const [list, flags] of [[keep, ["-w"]], [hashOnly, []]]) {
+  const hash = async (list, flags) => {
     for (let i = 0; i < list.length; i += 100) {
       const group = list.slice(i, i + 100);
       const r = await git(repo, ["hash-object", ...flags, "--", ...group]);
@@ -540,12 +548,15 @@ async function workingStates(repo, paths) {
       for (const [k, p] of group.entries()) {
         if (ids[k]) out[p] = ids[k];
         else {
-          const one = await git(repo, ["hash-object", ...flags, "--", p]);
+          let one = await git(repo, ["hash-object", ...flags, "--", p]);
+          if (one.code !== 0 && flags.length > 0) one = await git(repo, ["hash-object", "--", p]);
           out[p] = one.code === 0 ? text(one).trim() : "missing";
         }
       }
     }
-  }
+  };
+  await hash(keep, ["-w"]);
+  await hash(hashOnly, []);
   return out;
 }
 var BLOB = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
@@ -559,7 +570,7 @@ async function changedRanges(repo, from, to) {
     const count = m[2] === void 0 ? 1 : Number(m[2]);
     ranges.push(count === 0 ? [Math.max(start, 1), Math.max(start, 1)] : [start, start + count - 1]);
   }
-  return ranges;
+  return ranges.length > 0 ? ranges : null;
 }
 async function commitStates(repo, sha, paths) {
   const out = Object.fromEntries(paths.map((p) => [p, "missing"]));
@@ -658,17 +669,22 @@ async function changedByTask(dir, before, startedAt) {
     const r = await git(repo, ["diff-tree", "--cc", "--no-commit-id", "--name-only", "-z", sha]);
     if (r.code === 0) for (const p of text(r).split("\0").filter(Boolean)) paths.add(p);
   }
+  const ends = Object.fromEntries([...paths].map((p) => [p, states[p] ?? null]));
+  return { paths: [...paths].sort(), committed: commits.length + merges.length > 0, now, ends, from: before.head };
+}
+async function taskLines(dir, task, files) {
+  const repo = await openRepo(dir);
   const lines = {};
-  for (const p of paths) {
-    const [a, b] = states[p] ?? [];
-    if (a !== void 0 && b !== void 0) lines[p] = await changedRanges(repo, a, b);
-    else {
-      const from = (await commitStates(repo, before.head, [p]))[p];
-      const to = (await commitStates(repo, now.head, [p]))[p];
-      lines[p] = await changedRanges(repo, from, to);
+  for (const p of new Set(files)) {
+    if (!task.paths.includes(p)) continue;
+    let [a, b] = task.ends?.[p] ?? [];
+    if (a === void 0 || b === void 0) {
+      a = (await commitStates(repo, task.from, [p]))[p];
+      b = (await commitStates(repo, task.now.head, [p]))[p];
     }
+    lines[p] = await changedRanges(repo, a, b);
   }
-  return { paths: [...paths].sort(), committed: commits.length + merges.length > 0, now, lines };
+  return lines;
 }
 
 // src/review.js
@@ -1085,7 +1101,8 @@ ${usageText}.` : "";
     await say({ systemMessage: `Codzee review failed: ${review.message ?? "unknown error"}. A failed review is not counted.${left}` });
     return;
   }
-  const { kept, outside } = onChangedLines(review.findings, task.lines);
+  const lines = await taskLines(cwd, task, (review.findings ?? []).map((f) => f.file)).catch(() => ({}));
+  const { kept, outside } = onChangedLines(review.findings, lines);
   await say({ systemMessage: finishMessage({ ...review, findings: kept }, what, usageText, { outside }) });
 }
 main().catch(() => {

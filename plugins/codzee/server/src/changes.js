@@ -487,20 +487,31 @@ const hashOf = (data) => crypto.createHash("sha256").update(data).digest("hex");
 // `git stash` would), so the end of the task can tell which lines the task changed. Not for
 // secret-looking or very large files: those are never sent, and their lines aren't needed.
 // Stored objects that nothing points to are removed by git's own clean-up.
+// At most this many files, and bytes in all, are stored per snapshot: an untracked folder that
+// isn't ignored (build output, dependencies) isn't copied in. Beyond it, files are only hashed.
+const KEEP_FILES = 200;
+const KEEP_BYTES = 20 * 1024 * 1024;
+
 async function workingStates(repo, paths) {
   const out = {};
   const keep = [];
   const hashOnly = [];
+  let bytes = 0;
   for (const p of paths) {
     try {
       const st = await fs.lstat(path.join(repo.root, p));
-      if (st.isFile()) (isSecretPath(p) || st.size > MAX_BYTES ? hashOnly : keep).push(p);
-      else out[p] = st.isSymbolicLink() ? "link" : "other";
+      if (!st.isFile()) {
+        out[p] = st.isSymbolicLink() ? "link" : "other";
+        continue;
+      }
+      const store = !isSecretPath(p) && st.size <= MAX_BYTES && keep.length < KEEP_FILES && bytes + st.size <= KEEP_BYTES;
+      if (store) bytes += st.size;
+      (store ? keep : hashOnly).push(p);
     } catch {
       out[p] = "missing";
     }
   }
-  for (const [list, flags] of [[keep, ["-w"]], [hashOnly, []]]) {
+  const hash = async (list, flags) => {
     for (let i = 0; i < list.length; i += 100) {
       const group = list.slice(i, i + 100);
       const r = await git(repo, ["hash-object", ...flags, "--", ...group]);
@@ -509,12 +520,16 @@ async function workingStates(repo, paths) {
       for (const [k, p] of group.entries()) {
         if (ids[k]) out[p] = ids[k];
         else {
-          const one = await git(repo, ["hash-object", ...flags, "--", p]);
+          // Storing can fail where hashing doesn't (a read-only .git, a full disk): then only hash.
+          let one = await git(repo, ["hash-object", ...flags, "--", p]);
+          if (one.code !== 0 && flags.length > 0) one = await git(repo, ["hash-object", "--", p]);
           out[p] = one.code === 0 ? text(one).trim() : "missing";
         }
       }
     }
-  }
+  };
+  await hash(keep, ["-w"]);
+  await hash(hashOnly, []);
   return out;
 }
 
@@ -532,7 +547,8 @@ async function changedRanges(repo, from, to) {
     const count = m[2] === undefined ? 1 : Number(m[2]);
     ranges.push(count === 0 ? [Math.max(start, 1), Math.max(start, 1)] : [start, start + count - 1]);
   }
-  return ranges;
+  // No line to point at (a binary file, or only a mode change): the whole file counts.
+  return ranges.length > 0 ? ranges : null;
 }
 
 // The state of paths in a commit (missing when not in it).
@@ -671,18 +687,27 @@ export async function changedByTask(dir, before, startedAt) {
     const r = await git(repo, ["diff-tree", "--cc", "--no-commit-id", "--name-only", "-z", sha]);
     if (r.code === 0) for (const p of text(r).split("\0").filter(Boolean)) paths.add(p);
   }
-  // The lines the task changed in each file, so findings elsewhere (an earlier task's or the
-  // user's own work in the same file) aren't shown as this task's.
+  const ends = Object.fromEntries([...paths].map((p) => [p, states[p] ?? null]));
+  return { paths: [...paths].sort(), committed: commits.length + merges.length > 0, now, ends, from: before.head };
+}
+
+/**
+ * The lines a task changed in the given files (only those: one git diff each), so findings
+ * elsewhere, an earlier task's or the user's own work in the same file, aren't shown as this
+ * task's. Maps each file to [first, last] ranges, or null when the whole file counts.
+ */
+export async function taskLines(dir, task, files) {
+  const repo = await openRepo(dir);
   const lines = {};
-  for (const p of paths) {
-    const [a, b] = states[p] ?? [];
-    if (a !== undefined && b !== undefined) lines[p] = await changedRanges(repo, a, b);
-    else {
+  for (const p of new Set(files)) {
+    if (!task.paths.includes(p)) continue;
+    let [a, b] = task.ends?.[p] ?? [];
+    if (a === undefined || b === undefined) {
       // Only in the task's commits: the file before the task and at its end.
-      const from = (await commitStates(repo, before.head, [p]))[p];
-      const to = (await commitStates(repo, now.head, [p]))[p];
-      lines[p] = await changedRanges(repo, from, to);
+      a = (await commitStates(repo, task.from, [p]))[p];
+      b = (await commitStates(repo, task.now.head, [p]))[p];
     }
+    lines[p] = await changedRanges(repo, a, b);
   }
-  return { paths: [...paths].sort(), committed: commits.length + merges.length > 0, now, lines };
+  return lines;
 }

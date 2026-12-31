@@ -19,10 +19,10 @@ async function setup(t, { on = { reviewOnFinish: true }, signedIn = true, review
   write(home, "settings.json", JSON.stringify(on));
   const root = makeRepo(t);
   startBranch(root);
-  const run = (event, more = {}) =>
+  const run = (event, { env = {}, ...more } = {}) =>
     new Promise((resolve) => {
       const child = spawn(process.execPath, [HOOK, event], {
-        env: { PATH: process.env.PATH, CODZEE_HOME: home, CODZEE_API_URL: codzee.url, ...(wait && { CODZEE_FINISH_WAIT_MS: String(wait) }) },
+        env: { PATH: process.env.PATH, CODZEE_HOME: home, CODZEE_API_URL: codzee.url, ...(wait && { CODZEE_FINISH_WAIT_MS: String(wait) }), ...env },
       });
       let out = "";
       child.stdout.on("data", (d) => (out += d));
@@ -180,6 +180,37 @@ test("only findings on lines the task changed are shown; $codzee:show keeps them
   assert.match(s.codzee.started()[0].body.diff, /\+earlier/);
   const saved = JSON.parse(filesIn(s.home).find((t) => t.includes('"rev1"') && t.includes("Earlier work")) ?? "null");
   assert.equal(saved?.findings.length, 3);
+});
+
+test("a task that only commits the user's earlier work shows its findings", async (t) => {
+  const s = await setup(t, { review: done([at(3, "**User's line.** x")]) });
+  write(s.root, "app.js", lines30({ 3: "the user's" }));
+  await s.prompt();
+  git(s.root, "commit", "-qam", "commit the user's work");
+  await s.shell();
+  const m = (await s.run("stop")).message;
+  assert.match(m, /app\.js:3  User's line/);
+  assert.doesNotMatch(m, /didn't change/);
+});
+
+test("a repository whose objects can't be written is still reviewed, whole files", async (t) => {
+  const s = await setup(t, { review: done([at(3, "**Earlier.** x")]) });
+  write(s.root, "app.js", lines30({ 3: "earlier" }));
+  // Reads come from the real object store; every write fails (the object folder is a file).
+  const blocked = path.join(s.root, "not-a-folder");
+  fs.writeFileSync(blocked, "");
+  fs.appendFileSync(path.join(s.root, ".git", "info", "exclude"), "not-a-folder\n");
+  const env = { GIT_OBJECT_DIRECTORY: blocked, GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(s.root, ".git", "objects") };
+  // Some git builds (Linux) don't open a repository set up like this at all: nothing to test there.
+  try {
+    execFileSync("git", ["rev-parse", "HEAD"], { cwd: s.root, env: { ...process.env, ...env }, stdio: "ignore" });
+  } catch {
+    return t.skip("this git won't open a repository whose object folder is a file");
+  }
+  await s.run("prompt", { env });
+  write(s.root, "app.js", lines30({ 3: "earlier", 20: "task" }));
+  await s.patch();
+  assert.match((await s.run("stop", { env })).message, /app\.js:3  Earlier/);
 });
 
 test("a task whose findings are all on other lines says so", async (t) => {

@@ -37234,6 +37234,7 @@ async function collectChanges(dir, scope, { only } = {}) {
 var tooLargeDiff = () => new ChangeError(
   `These changes are too large to review (over ${MAX_DIFF_CHARS.toLocaleString("en-US")} characters of diff). Review fewer files at a time.`
 );
+var KEEP_BYTES = 20 * 1024 * 1024;
 
 // src/hooks-state.js
 import fs3 from "node:fs";
