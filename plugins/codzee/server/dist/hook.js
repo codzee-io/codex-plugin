@@ -80,6 +80,38 @@ function getTurn(sessionId) {
 function saveTurn(sessionId, state) {
   writeJSON(turnFile(sessionId), { ...state, at: Date.now() });
 }
+var hooksSeenFile = () => path.join(HOME, "hooks-seen.json");
+function getHooksSeen() {
+  return readJSON(hooksSeenFile(), null);
+}
+function markHooksRan(event, version) {
+  const seen = getHooksSeen();
+  const events = seen?.version === version && seen.events && typeof seen.events === "object" ? seen.events : {};
+  writeJSON(hooksSeenFile(), { version, events: { ...events, [event]: Date.now() } });
+}
+
+// src/config.js
+var DEFAULT_API = "https://api.codzee.io";
+var DEFAULT_WEB = "https://www.codzee.io";
+function safeOrigin(value, fallback) {
+  const raw = (value ?? "").trim();
+  if (!raw) return fallback;
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    return fallback;
+  }
+  const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+  const okProtocol = url.protocol === "https:" || url.protocol === "http:" && local;
+  if (!okProtocol || url.username || url.password || url.search || url.hash) return fallback;
+  if (url.pathname !== "/" && url.pathname !== "") return fallback;
+  return url.origin;
+}
+var API_URL = safeOrigin(process.env.CODZEE_API_URL, DEFAULT_API);
+var WEB_URL = safeOrigin(process.env.CODZEE_WEB_URL, DEFAULT_WEB);
+var CLIENT = "codex";
+var VERSION = "1.1.0";
 
 // src/changes.js
 import { execFile } from "node:child_process";
@@ -479,29 +511,6 @@ async function changedByTask(dir, before, startedAt) {
 // src/review.js
 import crypto3 from "node:crypto";
 
-// src/config.js
-var DEFAULT_API = "https://api.codzee.io";
-var DEFAULT_WEB = "https://www.codzee.io";
-function safeOrigin(value, fallback) {
-  const raw = (value ?? "").trim();
-  if (!raw) return fallback;
-  let url;
-  try {
-    url = new URL(raw);
-  } catch {
-    return fallback;
-  }
-  const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
-  const okProtocol = url.protocol === "https:" || url.protocol === "http:" && local;
-  if (!okProtocol || url.username || url.password || url.search || url.hash) return fallback;
-  if (url.pathname !== "/" && url.pathname !== "") return fallback;
-  return url.origin;
-}
-var API_URL = safeOrigin(process.env.CODZEE_API_URL, DEFAULT_API);
-var WEB_URL = safeOrigin(process.env.CODZEE_WEB_URL, DEFAULT_WEB);
-var CLIENT = "codex";
-var VERSION = "1.1.0";
-
 // src/api.js
 var NOT_SIGNED_IN = "Not signed in to Codzee. Run $codzee:login to sign in.";
 var UNREACHABLE = "Could not reach Codzee. Check your connection and try again.";
@@ -812,6 +821,12 @@ var baseline = (snap) => ({ root: snap.root, head: snap.head, files: snap.files,
 async function main() {
   const event = process.argv[2];
   const input = await readStdin();
+  if (["prompt", "tool", "stop"].includes(event)) {
+    try {
+      markHooksRan(event, VERSION);
+    } catch {
+    }
+  }
   if (!getToken()) return;
   const cwd = input.cwd || process.cwd();
   let repo;

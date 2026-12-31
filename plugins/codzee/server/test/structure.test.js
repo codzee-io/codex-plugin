@@ -47,7 +47,7 @@ test("the MCP server is started by a path relative to the plugin", () => {
   assert.deepEqual(codzee.args, ["./server/dist/index.js"]);
   assert.ok(fs.existsSync(path.join(PLUGIN, codzee.args[0])));
   // Codex passes on only the variables named here.
-  assert.deepEqual(codzee.env_vars, ["CODZEE_HOME", "CODZEE_API_URL", "CODZEE_WEB_URL", "CODZEE_OPEN_BROWSER"]);
+  assert.deepEqual(codzee.env_vars, ["CODZEE_HOME", "CODZEE_API_URL", "CODZEE_WEB_URL", "CODZEE_OPEN_BROWSER", "CODEX_HOME"]);
   // Tool calls wait up to 4 minutes for a review.
   assert.ok(codzee.tool_timeout_sec > 240);
   // Nothing that spends a review or changes a setting is approved in advance.

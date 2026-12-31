@@ -8,7 +8,8 @@
 // Never reviews after each edit, never the user's own changes from before the task, never
 // for a branch switch, pull or rebase, never twice for the same changes, and never blocks
 // Codex. Prints nothing unless it has something to report.
-import { getSettings, getToken, getTurn, saveTurn } from "./store.js";
+import { getSettings, getToken, getTurn, saveTurn, markHooksRan } from "./store.js";
+import { VERSION } from "./config.js";
 import { snapshot, changedByTask, openRepo, NOTHING } from "./changes.js";
 import { runReview, finishMessage } from "./review.js";
 
@@ -36,6 +37,12 @@ const baseline = (snap) => ({ root: snap.root, head: snap.head, files: snap.file
 async function main() {
   const event = process.argv[2];
   const input = await readStdin();
+  // Proof that Codex runs the hooks, so settings stop asking to approve them.
+  if (["prompt", "tool", "stop"].includes(event)) {
+    try {
+      markHooksRan(event, VERSION);
+    } catch {}
+  }
   if (!getToken()) return;
 
   const cwd = input.cwd || process.cwd();

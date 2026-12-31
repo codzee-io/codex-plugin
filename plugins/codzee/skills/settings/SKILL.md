@@ -29,10 +29,9 @@ Both are off by default, because each review uses one of the monthly editor revi
 (the limit comes from the account). After a change, call `status` and show the
 `reviews_left` line (if signed in).
 
-After turning review on finish on, also say: Codex runs a plugin's hooks only after you approve them. If you haven't
-approved the three Codzee hooks yet: in the Codex CLI, type `/hooks` and approve them; in the ChatGPT desktop app, use
-the Review hooks button when it appears, or Settings > Hooks where your version has it (if it has neither, approve them
-once in the Codex CLI: both use the same settings). Then start a new chat: a chat that was already open doesn't run them.
-Codex asks again when an update changes them.
+While review on finish is on, the settings include `hooks`: whether Codex runs the Codzee hooks it needs.
+- `working`: say nothing about hooks.
+- `approved`, `not_approved` or `unknown`: show `hooks_next_step` once, as it is. Don't add other approval steps.
+Never tell the user to approve the hooks or to start a new chat when `hooks` is `working` or missing.
 
 The setting is kept for the repository, so it also applies in its git worktrees (where the ChatGPT desktop app runs tasks).

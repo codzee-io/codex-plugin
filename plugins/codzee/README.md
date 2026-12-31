@@ -71,10 +71,12 @@ Settings made for a repository also apply in its git worktrees, where the ChatGP
 Review on finish needs three hooks, and Codex skips a plugin's hooks until you approve them:
 
 - **CLI:** type `/hooks` and approve the three Codzee hooks.
-- **Desktop app:** use the **Review hooks** button when it appears, or Settings > Hooks where your version has it. If it has
-  neither (the Windows app at the time of writing), approve them once in the CLI: both use the same settings.
+- **Desktop app:** open Codzee's settings in the app's plugins and approve its hooks there.
 
-Then start a new chat: a chat that was already open doesn't run them. Codex asks again when an update changes them. The hooks do nothing while review on finish is off, and the rest of the
+Approving them in either one is enough: the CLI and the app use the same settings.
+
+Then start a new chat: a chat that was already open doesn't run them. `$codzee:settings` checks whether the hooks are
+approved and have run, and only asks while they aren't. Codex asks again when an update changes them. The hooks do nothing while review on finish is off, and the rest of the
 plugin works without them.
 
 ## Privacy

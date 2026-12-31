@@ -10,6 +10,7 @@ import { z } from "zod";
 import { CLIENT_NAME, VERSION } from "./config.js";
 import { api, usageLine, DEVICE_UNSUPPORTED } from "./api.js";
 import { checkFolder, openRepo, SCOPES } from "./changes.js";
+import { hooksState, HOOKS_NEXT_STEP } from "./hooks-state.js";
 import {
   getToken,
   setToken,
@@ -307,12 +308,18 @@ async function repoAt(dir) {
 const settingsFor = (repo) => (repo ? getSettings(repo.settingsRoot, repo.root) : getSettings(null));
 const shownRoot = (repo) => repo?.settingsRoot ?? null;
 
-const describeSettings = (settings, root) => ({
-  repository: root ?? "(not in a git repository: showing the settings for all repositories)",
-  autoReview: settings.autoReview,
-  reviewOnFinish: settings.reviewOnFinish,
-  set_for: settings.source,
-});
+const describeSettings = (settings, root) => {
+  // Only while review on finish is on: whether Codex runs the hooks, and what to do if it doesn't.
+  const hooks = settings.reviewOnFinish ? hooksState() : undefined;
+  return {
+    repository: root ?? "(not in a git repository: showing the settings for all repositories)",
+    autoReview: settings.autoReview,
+    reviewOnFinish: settings.reviewOnFinish,
+    set_for: settings.source,
+    hooks,
+    hooks_next_step: hooks ? HOOKS_NEXT_STEP[hooks] : undefined,
+  };
+};
 
 server.registerTool(
   "status",

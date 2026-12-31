@@ -3258,8 +3258,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path4) {
-      let input2 = path4;
+    function removeDotSegments(path5) {
+      let input2 = path5;
       const output2 = [];
       let nextSlash = -1;
       let len = 0;
@@ -3333,11 +3333,11 @@ var require_utils = __commonJS({
       }
       return output2.join("");
     }
-    function removeDotSegmentsRelative(path4) {
-      if (path4 === "" || path4[0] === "/") {
-        return removeDotSegments(path4);
+    function removeDotSegmentsRelative(path5) {
+      if (path5 === "" || path5[0] === "/") {
+        return removeDotSegments(path5);
       }
-      const segments = path4.split("/");
+      const segments = path5.split("/");
       const last = segments.length - 1;
       const output2 = [];
       let trailingDirectory = false;
@@ -3700,8 +3700,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path4 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path4 && path4 !== "/" ? path4 : void 0;
+        const path5 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path5 && path5 !== "/" ? path5 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -7238,12 +7238,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f;
     };
-    function addFormats(ajv, list, fs3, exportName) {
+    function addFormats(ajv, list, fs4, exportName) {
       var _a3;
       var _b;
       (_a3 = (_b = ajv.opts.code).formats) !== null && _a3 !== void 0 ? _a3 : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f of list)
-        ajv.addFormat(f, fs3[f]);
+        ajv.addFormat(f, fs4[f]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -7252,8 +7252,8 @@ var require_dist = __commonJS({
 });
 
 // src/index.js
-import os2 from "node:os";
-import path3 from "node:path";
+import os3 from "node:os";
+import path4 from "node:path";
 import { spawn } from "node:child_process";
 
 // node_modules/zod/v3/helpers/util.js
@@ -7630,8 +7630,8 @@ function getErrorMap() {
 
 // node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path4, errorMaps, issueData } = params;
-  const fullPath = [...path4, ...issueData.path || []];
+  const { data, path: path5, errorMaps, issueData } = params;
+  const fullPath = [...path5, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -7746,11 +7746,11 @@ var errorUtil;
 
 // node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path4, key2) {
+  constructor(parent, value, path5, key2) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path4;
+    this._path = path5;
     this._key = key2;
   }
   get path() {
@@ -11706,10 +11706,10 @@ function mergeDefs(...defs) {
 function cloneDef(schema) {
   return mergeDefs(schema._zod.def);
 }
-function getElementAtPath(obj, path4) {
-  if (!path4)
+function getElementAtPath(obj, path5) {
+  if (!path5)
     return obj;
-  return path4.reduce((acc, key2) => acc?.[key2], obj);
+  return path5.reduce((acc, key2) => acc?.[key2], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -12049,11 +12049,11 @@ function explicitlyAborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path4, issues) {
+function prefixIssues(path5, issues) {
   return issues.map((iss) => {
     var _a3;
     (_a3 = iss).path ?? (_a3.path = []);
-    iss.path.unshift(path4);
+    iss.path.unshift(path5);
     return iss;
   });
 }
@@ -12515,16 +12515,16 @@ function flattenError(error62, mapper = (issue2) => issue2.message) {
 }
 function formatError(error62, mapper = (issue2) => issue2.message) {
   const fieldErrors = { _errors: [] };
-  const processError = (error63, path4 = []) => {
+  const processError = (error63, path5 = []) => {
     for (const issue2 of error63.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path4, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path5, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path4, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path5, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path4, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path5, ...issue2.path]);
       } else {
-        const fullpath = [...path4, ...issue2.path];
+        const fullpath = [...path5, ...issue2.path];
         if (fullpath.length === 0) {
           fieldErrors._errors.push(mapper(issue2));
         } else {
@@ -12563,17 +12563,17 @@ function formatError(error62, mapper = (issue2) => issue2.message) {
 }
 function treeifyError(error62, mapper = (issue2) => issue2.message) {
   const result = { errors: [] };
-  const processError = (error63, path4 = []) => {
+  const processError = (error63, path5 = []) => {
     var _a3;
     for (const issue2 of error63.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path4, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path5, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path4, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path5, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path4, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path5, ...issue2.path]);
       } else {
-        const fullpath = [...path4, ...issue2.path];
+        const fullpath = [...path5, ...issue2.path];
         if (fullpath.length === 0) {
           result.errors.push(mapper(issue2));
           continue;
@@ -12612,8 +12612,8 @@ function treeifyError(error62, mapper = (issue2) => issue2.message) {
 }
 function toDotPath(_path) {
   const segs = [];
-  const path4 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
-  for (const seg of path4) {
+  const path5 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
+  for (const seg of path5) {
     if (typeof seg === "number")
       segs.push(`[${seg}]`);
     else if (typeof seg === "symbol")
@@ -28164,11 +28164,11 @@ function normalizeObjectSchema(schema) {
   }
   return void 0;
 }
-function getDotPath(path4) {
-  if (path4.length === 0) {
+function getDotPath(path5) {
+  if (path5.length === 0) {
     return "object root";
   }
-  return path4.reduce((acc, seg, index) => {
+  return path5.reduce((acc, seg, index) => {
     if (index === 0) {
       return String(seg);
     }
@@ -30395,13 +30395,13 @@ function resolveRef(ref, ctx) {
   if (!ref.startsWith("#")) {
     throw new Error("External $ref is not supported, only local refs (#/...) are allowed");
   }
-  const path4 = ref.slice(1).split("/").filter(Boolean);
-  if (path4.length === 0) {
+  const path5 = ref.slice(1).split("/").filter(Boolean);
+  if (path5.length === 0) {
     return ctx.rootSchema;
   }
   const defsKey = ctx.version === "draft-2020-12" ? "$defs" : "definitions";
-  if (path4[0] === defsKey) {
-    const key2 = path4[1] === void 0 ? void 0 : decodeJSONPointerSegment(path4[1]);
+  if (path5[0] === defsKey) {
+    const key2 = path5[1] === void 0 ? void 0 : decodeJSONPointerSegment(path5[1]);
     if (!key2 || !ctx.defs[key2]) {
       throw new Error(`Reference not found: ${ref}`);
     }
@@ -36703,13 +36703,13 @@ function errorMessage(status, body) {
   if (status === 429) return "Too many requests. Wait a minute and try again.";
   return `Codzee answered with an error (${status}). Try again, or update the plugin.`;
 }
-async function call(path4, { method = "GET", body, token } = {}, parse3) {
+async function call(path5, { method = "GET", body, token } = {}, parse3) {
   const headers = { Accept: "application/json", "User-Agent": `codzee-codex-plugin/${VERSION}` };
   if (body !== void 0) headers["Content-Type"] = "application/json";
   if (token) headers.Authorization = `Bearer ${token}`;
   let res;
   try {
-    res = await fetch(API_URL + path4, {
+    res = await fetch(API_URL + path5, {
       method,
       headers,
       body: body === void 0 ? void 0 : JSON.stringify(body),
@@ -37179,6 +37179,11 @@ var tooLargeDiff = () => new ChangeError(
   `These changes are too large to review (over ${MAX_DIFF_CHARS.toLocaleString("en-US")} characters of diff). Review fewer files at a time.`
 );
 
+// src/hooks-state.js
+import fs3 from "node:fs";
+import os2 from "node:os";
+import path3 from "node:path";
+
 // src/store.js
 import fs2 from "node:fs";
 import os from "node:os";
@@ -37267,6 +37272,10 @@ function getLastReview(root) {
 function saveLastReview(root, record3) {
   writeJSON(reviewFile(root), { ...record3, root, savedAt: (/* @__PURE__ */ new Date()).toISOString() });
 }
+var hooksSeenFile = () => path2.join(HOME, "hooks-seen.json");
+function getHooksSeen() {
+  return readJSON(hooksSeenFile(), null);
+}
 var pendingFile = () => path2.join(HOME, "pending-sign-in.json");
 function getPendingSignIn() {
   const p = readJSON(pendingFile(), null);
@@ -37278,6 +37287,43 @@ function savePendingSignIn(pending) {
 function clearPendingSignIn() {
   fs2.rmSync(pendingFile(), { force: true });
 }
+
+// src/hooks-state.js
+var EVENTS = ["user_prompt_submit", "post_tool_use", "stop"];
+var KEY = (event) => `codzee@codzee:hooks/hooks.json:${event}:0:0`;
+function codexConfig() {
+  const home = process.env.CODEX_HOME || path3.join(os2.homedir(), ".codex");
+  try {
+    return fs3.readFileSync(path3.join(home, "config.toml"), "utf8");
+  } catch {
+    return null;
+  }
+}
+function trusts(config2, key2) {
+  const lines = config2.split(/\r?\n/);
+  const header = `[hooks.state."${key2}"]`;
+  const at = lines.findIndex((l) => l.trim() === header);
+  if (at < 0) return false;
+  for (const line of lines.slice(at + 1)) {
+    const l = line.trim();
+    if (l.startsWith("[")) break;
+    if (/^trusted_hash\s*=\s*"[^"]+"/.test(l)) return true;
+  }
+  return false;
+}
+function hooksState() {
+  const seen = getHooksSeen();
+  if (seen?.version === VERSION && seen.events?.prompt) return "working";
+  const config2 = codexConfig();
+  if (config2 === null) return "unknown";
+  return EVENTS.every((e) => trusts(config2, KEY(e))) ? "approved" : "not_approved";
+}
+var HOOKS_NEXT_STEP = {
+  working: void 0,
+  approved: "The hooks are approved. They run in chats started after the approval: if you approved them during this chat, start a new chat.",
+  not_approved: "Codex runs the three Codzee hooks only after you approve them. In the Codex CLI type /hooks and approve them; in the ChatGPT desktop app open Codzee's settings in the app's plugins and approve its hooks there (approving them in either one is enough: both use the same settings). Then start a new chat.",
+  unknown: "If you haven't approved the three Codzee hooks yet, approve them (/hooks in the Codex CLI), then start a new chat."
+};
 
 // src/review.js
 import crypto2 from "node:crypto";
@@ -37423,7 +37469,7 @@ function reviewResult({ review, usageText, cached: cached2 }) {
 var server = new McpServer({ name: "codzee", version: VERSION });
 var SIGN_IN_WAIT_MS = 4 * 6e4;
 var sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
-var deviceName = () => `${CLIENT_NAME} on ${os2.hostname()}`.slice(0, 100);
+var deviceName = () => `${CLIENT_NAME} on ${os3.hostname()}`.slice(0, 100);
 async function signedInResult(token) {
   const me = await getUsage(token).catch(() => null);
   return {
@@ -37581,7 +37627,7 @@ server.registerTool(
 );
 var PATH_ARG = external_exports.string().describe("Absolute path of the user's current working directory, or of any folder in the repository. Required.");
 function folder(dir) {
-  if (!path3.isAbsolute(dir)) throw new ChangeError("Give the absolute path of the user's working directory.");
+  if (!path4.isAbsolute(dir)) throw new ChangeError("Give the absolute path of the user's working directory.");
   checkFolder(dir);
   return dir;
 }
@@ -37595,12 +37641,17 @@ async function repoAt(dir) {
 }
 var settingsFor = (repo) => repo ? getSettings(repo.settingsRoot, repo.root) : getSettings(null);
 var shownRoot = (repo) => repo?.settingsRoot ?? null;
-var describeSettings = (settings, root) => ({
-  repository: root ?? "(not in a git repository: showing the settings for all repositories)",
-  autoReview: settings.autoReview,
-  reviewOnFinish: settings.reviewOnFinish,
-  set_for: settings.source
-});
+var describeSettings = (settings, root) => {
+  const hooks = settings.reviewOnFinish ? hooksState() : void 0;
+  return {
+    repository: root ?? "(not in a git repository: showing the settings for all repositories)",
+    autoReview: settings.autoReview,
+    reviewOnFinish: settings.reviewOnFinish,
+    set_for: settings.source,
+    hooks,
+    hooks_next_step: hooks ? HOOKS_NEXT_STEP[hooks] : void 0
+  };
+};
 server.registerTool(
   "status",
   {

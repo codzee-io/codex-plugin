@@ -128,6 +128,20 @@ export function saveTurn(sessionId, state) {
   writeJSON(turnFile(sessionId), { ...state, at: Date.now() });
 }
 
+// Proof that Codex runs the hooks: each hook notes when it last ran, and in which plugin version.
+// Settings use it to stop asking for approval once the hooks work.
+const hooksSeenFile = () => path.join(HOME, "hooks-seen.json");
+
+export function getHooksSeen() {
+  return readJSON(hooksSeenFile(), null);
+}
+
+export function markHooksRan(event, version) {
+  const seen = getHooksSeen();
+  const events = seen?.version === version && seen.events && typeof seen.events === "object" ? seen.events : {};
+  writeJSON(hooksSeenFile(), { version, events: { ...events, [event]: Date.now() } });
+}
+
 // Device sign-in in progress ---------------------------------------------------
 // { deviceCode, userCode, url, interval, expiresAt }. The device code is a secret: 0600 file.
 const pendingFile = () => path.join(HOME, "pending-sign-in.json");
