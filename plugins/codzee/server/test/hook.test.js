@@ -38,9 +38,13 @@ test("a task in which Codex edited files gets one review, shown to the user only
   const s = await setup(t);
   assert.equal((await s.run("prompt")).out, "");
   s.edit("two!");
-  assert.equal((await s.patch()).out, "");
+  // At the first edit only, the user is told a review will follow.
+  const first = await s.patch();
+  assert.deepEqual(first.keys, ["systemMessage"]);
+  assert.match(first.message, /^Codzee will review this task's changes when Codex finishes\./);
   s.edit("three!");
-  await s.patch();
+  assert.equal((await s.patch()).out, "");
+  assert.equal((await s.shell()).out, "");
   assert.equal(s.codzee.started().length, 0); // never after each edit
   const r = await s.run("stop");
   assert.deepEqual(r.keys, ["systemMessage"]); // Codex isn't made to continue
@@ -60,10 +64,13 @@ test("a task in which Codex edited files gets one review, shown to the user only
   assert.equal(s.codzee.started()[0].body.scope, "uncommitted");
 
   assert.equal((await s.run("stop")).out, "");
-  // A next task that changes nothing.
+  // A next task that changes nothing: no notice for a shell command alone.
   await s.run("prompt");
-  await s.shell();
+  assert.equal((await s.shell()).out, "");
   assert.equal((await s.run("stop")).out, "");
+  // The notice comes again in the next task that edits a file.
+  await s.run("prompt");
+  assert.match((await s.patch()).message, /^Codzee will review/);
   assert.equal(s.codzee.started().length, 1);
 });
 

@@ -939,6 +939,7 @@ function finishMessage(review, what, usageText) {
 // src/hook.js
 var WAIT_MS = Math.min(Number(process.env.CODZEE_FINISH_WAIT_MS) || 12e4, 17e4);
 var EDIT_TOOLS = /* @__PURE__ */ new Set(["apply_patch"]);
+var COMING = "Codzee will review this task's changes when Codex finishes. The findings appear here about a minute later.";
 async function readStdin() {
   let data = "";
   for await (const chunk of process.stdin) data += chunk;
@@ -982,7 +983,10 @@ async function main() {
     if (EDIT_TOOLS.has(name)) turn.edited = true;
     else if (name === "Bash") turn.ranBash = true;
     else return;
+    const tell = turn.edited && !turn.told;
+    if (tell) turn.told = true;
     saveTurn(session, turn);
+    if (tell) await say({ systemMessage: COMING });
     return;
   }
   if (event !== "stop" || input.stop_hook_active) return;
@@ -1019,3 +1023,6 @@ ${usageText}.` : "";
 }
 main().catch(() => {
 }).finally(() => process.exit(0));
+export {
+  COMING
+};

@@ -62,8 +62,9 @@ Both can be set for one repository or `everywhere` (a repository's own setting w
   review itself, once per task, after the changes are done.
 - **Review on finish** (`$codzee:settings review-on-finish on`): when a task in which Codex changed code finishes, Codzee
   reviews the files that task changed **once**, including any commits Codex made, and shows a short list: one line per
-  finding. `$codzee:show` shows the full details, and `$codzee:fix` fixes them; neither uses a review. Never after each edit,
-  never for changes you made before the task, never for a branch switch or pull, never twice for the same changes.
+  finding. At Codex's first file edit in the task, a note says the review will follow, since the findings arrive
+  about a minute after Codex answers. `$codzee:show` shows the full details, and `$codzee:fix` fixes them; neither uses
+  a review. Never after each edit, never for changes you made before the task, never for a branch switch or pull, never twice for the same changes.
 
 Settings made for a repository also apply in its git worktrees, where the ChatGPT desktop app runs tasks.
 
