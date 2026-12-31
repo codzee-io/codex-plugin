@@ -157,7 +157,31 @@ function countWords(c) {
  * The short message shown at the end of a task (plain text: Codex shows it as it is).
  * One line per finding, grouped by severity; the full findings are one command away.
  */
-export function finishMessage(review, what, usageText) {
+/**
+ * Splits findings into those on lines the task changed and the rest. `changed` maps a file to
+ * its changed line ranges, or to null when the whole file counts. A finding without a line, or
+ * in a file the map doesn't name, is kept. A few lines of slack: a finding is often reported on
+ * the line just before or after the change that causes it.
+ */
+const SLACK = 3;
+export function onChangedLines(findings, changed) {
+  const kept = [];
+  let outside = 0;
+  for (const f of findings ?? []) {
+    const ranges = changed?.[f.file];
+    const end = f.line === null || f.line === undefined || f.line === "" ? NaN : Number(f.line);
+    if (!ranges || !Number.isFinite(end)) {
+      kept.push(f);
+      continue;
+    }
+    const start = f.startLine === null || f.startLine === undefined || !Number.isFinite(Number(f.startLine)) ? end : Number(f.startLine);
+    if (ranges.some(([a, b]) => start <= b + SLACK && end >= a - SLACK)) kept.push(f);
+    else outside += 1;
+  }
+  return { kept, outside };
+}
+
+export function finishMessage(review, what, usageText, { outside = 0 } = {}) {
   const findings = sortFindings(review.findings ?? []);
   const c = countBySeverity(findings);
   const lines = [`Codzee found ${countWords(c)} in ${what}.`];
@@ -173,6 +197,10 @@ export function finishMessage(review, what, usageText) {
   if (findings.length > 0) {
     const fix = c.critical + c.major > 0 ? "$codzee:fix to fix the critical and major ones" : "$codzee:fix minor to fix them";
     lines.push("", `$codzee:show for the full details · ${fix}`);
+  }
+  if (outside > 0) {
+    const them = outside === 1 ? "1 more finding is" : `${outside} more findings are`;
+    lines.push(`${findings.length > 0 ? "" : "\n"}${them} on lines this task didn't change: $codzee:show lists every finding.`);
   }
   const notSent = [
     ...(review.leftOut ?? []).map((p) => `${p} (looks like a secret)`),

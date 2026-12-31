@@ -521,29 +521,45 @@ var tooLargeDiff = () => new ChangeError(
 var hashOf = (data) => crypto2.createHash("sha256").update(data).digest("hex");
 async function workingStates(repo, paths) {
   const out = {};
-  const regular = [];
+  const keep = [];
+  const hashOnly = [];
   for (const p of paths) {
     try {
       const st = await fs2.lstat(path2.join(repo.root, p));
-      if (st.isFile()) regular.push(p);
+      if (st.isFile()) (isSecretPath(p) || st.size > MAX_BYTES ? hashOnly : keep).push(p);
       else out[p] = st.isSymbolicLink() ? "link" : "other";
     } catch {
       out[p] = "missing";
     }
   }
-  for (let i = 0; i < regular.length; i += 100) {
-    const group = regular.slice(i, i + 100);
-    const r = await git(repo, ["hash-object", "--", ...group]);
-    const ids = r.code === 0 ? text(r).split("\n").map((l) => l.trim()) : [];
-    for (const [k, p] of group.entries()) {
-      if (ids[k]) out[p] = ids[k];
-      else {
-        const one = await git(repo, ["hash-object", "--", p]);
-        out[p] = one.code === 0 ? text(one).trim() : "missing";
+  for (const [list, flags] of [[keep, ["-w"]], [hashOnly, []]]) {
+    for (let i = 0; i < list.length; i += 100) {
+      const group = list.slice(i, i + 100);
+      const r = await git(repo, ["hash-object", ...flags, "--", ...group]);
+      const ids = r.code === 0 ? text(r).split("\n").map((l) => l.trim()) : [];
+      for (const [k, p] of group.entries()) {
+        if (ids[k]) out[p] = ids[k];
+        else {
+          const one = await git(repo, ["hash-object", ...flags, "--", p]);
+          out[p] = one.code === 0 ? text(one).trim() : "missing";
+        }
       }
     }
   }
   return out;
+}
+var BLOB = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+async function changedRanges(repo, from, to) {
+  if (!BLOB.test(from ?? "") || !BLOB.test(to ?? "")) return null;
+  const r = await git(repo, ["diff", "-U0", "--no-color", "--no-ext-diff", from, to]);
+  if (r.code !== 0) return null;
+  const ranges = [];
+  for (const m of text(r).matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
+    const start = Number(m[1]);
+    const count = m[2] === void 0 ? 1 : Number(m[2]);
+    ranges.push(count === 0 ? [Math.max(start, 1), Math.max(start, 1)] : [start, start + count - 1]);
+  }
+  return ranges;
 }
 async function commitStates(repo, sha, paths) {
   const out = Object.fromEntries(paths.map((p) => [p, "missing"]));
@@ -625,9 +641,11 @@ async function changedByTask(dir, before, startedAt) {
   const wasClean = await commitStates(repo, before.head, candidates.filter((p) => !(p in was)));
   const nowClean = await commitStates(repo, now.head, candidates.filter((p) => !(p in now.files)));
   const paths = /* @__PURE__ */ new Set();
+  const states = {};
   for (const p of candidates) {
     const a = p in was ? was[p] : wasClean[p];
     const b = p in now.files ? now.files[p] : nowClean[p];
+    states[p] = [a, b];
     if (a !== b) paths.add(p);
   }
   const commits = await taskCommits(repo, before.head, now.head, startedAt);
@@ -640,7 +658,17 @@ async function changedByTask(dir, before, startedAt) {
     const r = await git(repo, ["diff-tree", "--cc", "--no-commit-id", "--name-only", "-z", sha]);
     if (r.code === 0) for (const p of text(r).split("\0").filter(Boolean)) paths.add(p);
   }
-  return { paths: [...paths].sort(), committed: commits.length + merges.length > 0, now };
+  const lines = {};
+  for (const p of paths) {
+    const [a, b] = states[p] ?? [];
+    if (a !== void 0 && b !== void 0) lines[p] = await changedRanges(repo, a, b);
+    else {
+      const from = (await commitStates(repo, before.head, [p]))[p];
+      const to = (await commitStates(repo, now.head, [p]))[p];
+      lines[p] = await changedRanges(repo, from, to);
+    }
+  }
+  return { paths: [...paths].sort(), committed: commits.length + merges.length > 0, now, lines };
 }
 
 // src/review.js
@@ -922,7 +950,24 @@ function countWords(c) {
   const n = c.critical + c.major + c.minor;
   return `${parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0]} problem${n === 1 ? "" : "s"}`;
 }
-function finishMessage(review, what, usageText) {
+var SLACK = 3;
+function onChangedLines(findings, changed) {
+  const kept = [];
+  let outside = 0;
+  for (const f of findings ?? []) {
+    const ranges = changed?.[f.file];
+    const end = f.line === null || f.line === void 0 || f.line === "" ? NaN : Number(f.line);
+    if (!ranges || !Number.isFinite(end)) {
+      kept.push(f);
+      continue;
+    }
+    const start = f.startLine === null || f.startLine === void 0 || !Number.isFinite(Number(f.startLine)) ? end : Number(f.startLine);
+    if (ranges.some(([a, b]) => start <= b + SLACK && end >= a - SLACK)) kept.push(f);
+    else outside += 1;
+  }
+  return { kept, outside };
+}
+function finishMessage(review, what, usageText, { outside = 0 } = {}) {
   const findings = sortFindings(review.findings ?? []);
   const c = countBySeverity(findings);
   const lines = [`Codzee found ${countWords(c)} in ${what}.`];
@@ -938,6 +983,10 @@ function finishMessage(review, what, usageText) {
   if (findings.length > 0) {
     const fix = c.critical + c.major > 0 ? "$codzee:fix to fix the critical and major ones" : "$codzee:fix minor to fix them";
     lines.push("", `$codzee:show for the full details \xB7 ${fix}`);
+  }
+  if (outside > 0) {
+    const them = outside === 1 ? "1 more finding is" : `${outside} more findings are`;
+    lines.push(`${findings.length > 0 ? "" : "\n"}${them} on lines this task didn't change: $codzee:show lists every finding.`);
   }
   const notSent = [
     ...(review.leftOut ?? []).map((p) => `${p} (looks like a secret)`),
@@ -1036,7 +1085,8 @@ ${usageText}.` : "";
     await say({ systemMessage: `Codzee review failed: ${review.message ?? "unknown error"}. A failed review is not counted.${left}` });
     return;
   }
-  await say({ systemMessage: finishMessage(review, what, usageText) });
+  const { kept, outside } = onChangedLines(review.findings, task.lines);
+  await say({ systemMessage: finishMessage({ ...review, findings: kept }, what, usageText, { outside }) });
 }
 main().catch(() => {
 }).finally(() => process.exit(0));

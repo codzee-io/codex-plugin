@@ -159,6 +159,57 @@ test("secrets are not sent, and bad input or a folder without git is ignored", a
   }
 });
 
+// A file of 30 lines, "line 1" to "line 30", with some lines replaced.
+const lines30 = (changes = {}) => Array.from({ length: 30 }, (_, i) => changes[i + 1] ?? `line ${i + 1}`).join("\n") + "\n";
+const at = (line, body) => ({ ...FINDING, line, body });
+
+test("only findings on lines the task changed are shown; $codzee:show keeps them all", async (t) => {
+  const s = await setup(t, { review: done([at(3, "**Earlier work.** x"), at(20, "**This task.** y"), at(27, "**Near it.** z")]) });
+  // An earlier task (or the user) changed line 3 and left it uncommitted.
+  write(s.root, "app.js", lines30({ 3: "earlier" }));
+  await s.prompt();
+  write(s.root, "app.js", lines30({ 3: "earlier", 20: "this task", 24: "this task too" }));
+  await s.patch();
+  const m = (await s.run("stop")).message;
+  assert.match(m, /^Codzee found 2 major problems in this task's changes\./);
+  assert.match(m, /app\.js:20  This task/);
+  assert.match(m, /app\.js:27  Near it/); // within 3 lines of a change
+  assert.doesNotMatch(m, /Earlier work/);
+  assert.match(m, /1 more finding is on lines this task didn't change: \$codzee:show lists every finding\./);
+  // The whole file is still what was reviewed, and the saved review has every finding.
+  assert.match(s.codzee.started()[0].body.diff, /\+earlier/);
+  const saved = JSON.parse(filesIn(s.home).find((t) => t.includes('"rev1"') && t.includes("Earlier work")) ?? "null");
+  assert.equal(saved?.findings.length, 3);
+});
+
+test("a task whose findings are all on other lines says so", async (t) => {
+  const s = await setup(t, { review: done([at(3, "**Earlier work.** x")]) });
+  write(s.root, "app.js", lines30({ 3: "earlier" }));
+  await s.prompt();
+  write(s.root, "app.js", lines30({ 3: "earlier", 20: "this task" }));
+  await s.patch();
+  const m = (await s.run("stop")).message;
+  assert.match(m, /^Codzee found no problems in this task's changes\.\n\n1 more finding is on lines this task didn't change/);
+});
+
+test("a committed task and a new file: findings are filtered by the task's lines, a new file keeps all", async (t) => {
+  const s = await setup(t, { review: done([at(3, "**Old.** x"), at(20, "**New.** y"), { ...FINDING, file: "new.js", line: 1, body: "**In new file.** z" }]) });
+  write(s.root, "app.js", lines30());
+  git(s.root, "commit", "-qam", "thirty lines");
+  git(s.root, "update-ref", "refs/remotes/origin/main", "HEAD");
+  await s.prompt();
+  write(s.root, "app.js", lines30({ 20: "this task" }));
+  write(s.root, "new.js", "fresh\n");
+  git(s.root, "add", "-A");
+  git(s.root, "commit", "-qm", "task");
+  await s.shell();
+  const m = (await s.run("stop")).message;
+  assert.match(m, /app\.js:20  New/);
+  assert.match(m, /new\.js:1  In new file/);
+  assert.doesNotMatch(m, /Old/);
+  assert.match(m, /1 more finding is on lines/);
+});
+
 test("the user's own changes from before the task are not reviewed", async (t) => {
   const s = await setup(t, { review: done([]) });
   write(s.root, "mine.js", "the user's work in progress\n");
