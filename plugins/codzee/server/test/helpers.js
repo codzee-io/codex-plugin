@@ -67,7 +67,7 @@ export async function fakeCodzee(t, answers = {}) {
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   t.after(() => server.close());
-  return { url: `http://127.0.0.1:${server.address().port}`, requests, started: () => requests.filter((r) => r.key === "POST /api/editor/reviews") };
+  return { url: `http://127.0.0.1:${server.address().port}`, requests, answers: all, started: () => requests.filter((r) => r.key === "POST /api/editor/reviews") };
 }
 
 export const filesIn = (dir) =>

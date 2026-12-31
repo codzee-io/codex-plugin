@@ -1,23 +1,36 @@
 // Hooks for "review on finish" (off by default; can be turned on per repository).
 //
-//   node hook.js prompt   UserPromptSubmit: remember the code (and HEAD) when a task starts.
+//   node hook.js prompt   UserPromptSubmit: remember the working tree (and HEAD) when a task starts,
+//                         and ask Codex to say in its answer that a review follows if it changes files.
 //   node hook.js tool     PostToolUse: remember that Codex itself edited files or ran a command.
 //   node hook.js stop     Stop: if Codex changed code during the task, run ONE Codzee review
-//                         and show the findings to the user, with the reviews left.
+//                         of the files the task changed, and show a short list of findings.
 //
-// Never reviews after each edit, never for a task in which only the user changed files,
-// never twice for the same changes, and never blocks Codex. Prints nothing unless it
-// has something to report.
-import { getSettings, getToken, getTurn, saveTurn } from "./store.js";
-import { fingerprint, openRepo, NOTHING } from "./changes.js";
-import { runReview, sortFindings, countBySeverity, findingLine } from "./review.js";
+// Never reviews after each edit, never the user's own changes from before the task, never
+// for a branch switch, pull or rebase, never twice for the same changes, and never blocks
+// Codex. Shows the user nothing unless it has something to report.
+import { getSettings, getToken, getTurn, saveTurn, markHooksRan, noReviewsLeft } from "./store.js";
+import { VERSION } from "./config.js";
+import { snapshot, changedByTask, taskLines, openRepo, hasRemote, NOTHING, NO_REMOTE } from "./changes.js";
+import { runReview, finishMessage, onChangedLines } from "./review.js";
+import { COMING } from "./hook-text.js";
 
 // How long the end of a task may wait for the review. After that the user is told
 // the review is still running and how to see it later. hooks.json allows 180 s.
 const WAIT_MS = Math.min(Number(process.env.CODZEE_FINISH_WAIT_MS) || 120_000, 170_000);
-const MAX_LISTED = 15;
+// Past this, counted from the hook's start, the user is told the review is still running,
+// before Codex would stop the hook (and show nothing): requests can be slow too.
+const STARTED = Date.now();
+const DEADLINE_MS = 170_000;
+const LATE = Symbol("late");
 // Codex reports every file edit as apply_patch, and every shell command as Bash.
 const EDIT_TOOLS = new Set(["apply_patch"]);
+// $codzee:fix uses no review: the changes it makes don't start one either. Only the command, on
+// the prompt's first or last line (the ChatGPT app sends its chip as [$codzee:fix](<the skill's
+// path>)), not a mention of it in a sentence or a line of pasted text.
+const FIX_COMMAND = /^\[?\$codzee:fix\b/;
+// Said when Codex changed files but there was nothing to review: Codex said a review follows.
+const NOTHING_SAID = "Codzee had nothing to review in this task's changes.";
 
 async function readStdin() {
   let data = "";
@@ -31,31 +44,69 @@ async function readStdin() {
 
 // Wait for the write to flush: on macOS a pipe write can still be pending at exit.
 const say = (obj) => new Promise((resolve) => process.stdout.write(JSON.stringify(obj), resolve));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms).unref());
+const isFix = (prompt) => {
+  const lines = String(prompt ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+  return lines.length > 0 && (FIX_COMMAND.test(lines[0]) || FIX_COMMAND.test(lines[lines.length - 1]));
+};
+
+const baseline = (snap) => ({ root: snap.root, head: snap.head, files: snap.files, fingerprint: snap.fingerprint });
 
 async function main() {
   const event = process.argv[2];
   const input = await readStdin();
-  if (!getToken()) return;
+  // Proof that Codex runs the hooks, so settings stop asking to approve them.
+  if (["prompt", "tool", "stop"].includes(event)) {
+    try {
+      markHooksRan(event, VERSION);
+    } catch {}
+  }
+  const token = getToken();
+  if (!token) return;
 
   const cwd = input.cwd || process.cwd();
-  let root;
+  let repo;
   try {
-    root = (await openRepo(cwd)).root;
+    repo = await openRepo(cwd);
   } catch {
     return; // not a git repository, or git missing: nothing to do
   }
-  if (!getSettings(root).reviewOnFinish) return;
+  // Settings are kept per repository, the same for all its worktrees.
+  if (!getSettings(repo.settingsRoot, repo.root).reviewOnFinish) return;
 
   const session = input.session_id;
 
   if (event === "prompt") {
-    const snap = await fingerprint(cwd);
-    saveTurn(session, { root: snap.root, fingerprint: snap.fingerprint, head: snap.head, edited: false, ranBash: false });
-    return; // stdout must stay empty: it would be added to Codex's context
+    const running = getTurn(session);
+    const fixing = isFix(input.prompt);
+    // A task stopped before its end (no Stop) goes on in the next prompt. But after a stopped
+    // fix, another task starts afresh: the fix's changes stay unreviewed, the new task's are
+    // reviewed. A fix after a stopped task that changed files joins it, and is reviewed with it:
+    // no edit is lost. (One that changed nothing here, only ran commands or edited ignored files,
+    // doesn't: then the fix starts afresh, and uses no review.)
+    const unfinished = running && running.root === repo.root && running.files && (running.edited || running.ranBash);
+    let keep = unfinished && !(running.fixing && !fixing);
+    let start = null;
+    if (keep && fixing && !running.fixing) {
+      const task = await changedByTask(cwd, running, running.startedAt ?? Date.now());
+      if (task.unknownStart || task.paths.length === 0) {
+        keep = false;
+        start = task.now;
+      }
+    }
+    if (!keep) {
+      saveTurn(session, { ...baseline(start ?? (await snapshot(cwd))), edited: false, ranBash: false, fixing, noRemoteSaid: running?.noRemoteSaid, startedAt: Date.now() });
+    }
+    const reviewing = keep ? !running.fixing : !fixing;
+    // Codex adds this output to its context. Not for a fix, not without a git remote (no review
+    // can run), and not while the account has no reviews left (known from the last time Codzee
+    // reported the usage): no review would follow.
+    if (reviewing && !noReviewsLeft(token) && (await hasRemote(repo))) await new Promise((r) => process.stdout.write(COMING, r));
+    return;
   }
 
   const turn = getTurn(session);
-  if (!turn || turn.root !== root) return;
+  if (!turn || turn.root !== repo.root) return;
 
   if (event === "tool") {
     const name = input.tool_name;
@@ -66,36 +117,67 @@ async function main() {
     return;
   }
 
-  if (event !== "stop" || input.stop_hook_active) return;
+  if (event !== "stop") return;
 
-  // Only a task in which Codex edited files or ran commands, and the code changed.
+  // Only a task in which Codex edited files or ran commands (a command can write files too).
   if (!turn.edited && !turn.ranBash) return;
-  const snap = await fingerprint(cwd);
-  if (snap.fingerprint === turn.fingerprint) return;
-  saveTurn(session, { ...turn, fingerprint: snap.fingerprint, head: snap.head, edited: false, ranBash: false });
+  const task = await changedByTask(cwd, turn, turn.startedAt ?? turn.at ?? Date.now());
+  // Whatever happens next, the end of this task is the start of the next one.
+  const next = { ...baseline(task.now), edited: false, ranBash: false, noRemoteSaid: turn.noRemoteSaid, startedAt: Date.now() };
+  saveTurn(session, next);
+  // A $codzee:fix task: its changes are the fixes of a review, and fixing uses no review.
+  if (turn.fixing || task.unknownStart) return;
+  if (task.paths.length === 0) {
+    // Codex edited files, but none Codzee reviews (ignored ones, or outside the repository).
+    // A command alone may have changed nothing, and then Codex said nothing either. Without a
+    // remote Codex wasn't asked to announce a review.
+    if (turn.edited && (await hasRemote(repo))) await say({ systemMessage: NOTHING_SAID });
+    return;
+  }
 
   // Commits made during the task are only in "all"; otherwise the uncommitted changes.
-  const committedDuringTask = turn.head && snap.head && turn.head !== snap.head;
-  const scope = committedDuringTask ? "all" : "uncommitted";
+  const scope = task.committed ? "all" : "uncommitted";
+  const what = task.committed ? "this task's changes and commits" : "this task's changes";
 
   let result;
   try {
-    result = await runReview({ dir: cwd, scope, maxWaitMs: WAIT_MS });
+    result = await Promise.race([
+      runReview({ dir: cwd, scope, maxWaitMs: WAIT_MS, only: task.paths }),
+      sleep(Math.max(0, DEADLINE_MS - (Date.now() - STARTED))).then(() => LATE),
+    ]);
   } catch (err) {
     const msg = String(err?.message ?? err);
-    if (msg.startsWith(NOTHING) || msg === "No uncommitted changes") return;
+    // Files changed, so Codex said a review follows: say why none came (only files that look
+    // like secrets, binary or empty files, or the changes were pushed meanwhile).
+    if (msg.startsWith(NOTHING) || msg === "No uncommitted changes") {
+      const notes = msg.startsWith(`${NOTHING}.`) ? msg.slice(NOTHING.length + 1) : "";
+      await say({ systemMessage: NOTHING_SAID + notes });
+      return;
+    }
+    // Said once per session, not after every task.
+    if (msg.startsWith(NO_REMOTE)) {
+      if (turn.noRemoteSaid) return;
+      saveTurn(session, { ...next, noRemoteSaid: true });
+    }
     await say({ systemMessage: `Codzee review on finish skipped: ${msg}` });
     return;
   }
 
+  if (result === LATE) {
+    await say({ systemMessage: `Codzee is still reviewing ${what}. Run $codzee:show in a minute to see the findings.` });
+    return;
+  }
   const { review, usageText, cached } = result;
-  if (cached) return; // these exact changes were already reviewed and reported
   const left = usageText ? `\n${usageText}.` : "";
-  const what = committedDuringTask ? "this task's changes and commits" : "this task's changes";
+  if (cached) {
+    // These exact changes were reviewed before: no review is used, the findings are kept.
+    await say({ systemMessage: `Codzee already reviewed these exact changes. Run $codzee:show to see the findings.${left}` });
+    return;
+  }
 
   if (review.status === "running") {
     await say({
-      systemMessage: `Codzee is still reviewing ${what} (review ${review.id}). Run $codzee:fix ${review.id} in a minute to see the findings.${left}`,
+      systemMessage: `Codzee is still reviewing ${what}. Run $codzee:show in a minute to see the findings.${left}`,
     });
     return;
   }
@@ -104,26 +186,13 @@ async function main() {
     return;
   }
 
-  const findings = sortFindings(review.findings);
-  const c = countBySeverity(findings);
-  if (findings.length === 0) {
-    await say({ systemMessage: `Codzee reviewed ${what}: no issues found.${left}` });
-    return;
-  }
-
-  // Shown to the user only. Codex is not made to continue: the user decides
-  // whether to fix, and $codzee:fix reads this review without using another one.
-  const listed = findings.slice(0, MAX_LISTED).map(findingLine).join("\n");
-  const more = findings.length > MAX_LISTED ? `\n…and ${findings.length - MAX_LISTED} more.` : "";
-  const fixHint =
-    c.critical + c.major > 0
-      ? `Run $codzee:fix ${review.id} to fix the critical and major ones.`
-      : `Run $codzee:fix ${review.id} minor to fix them.`;
-  await say({
-    systemMessage:
-      `Codzee reviewed ${what} (review ${review.id}): ` +
-      `${c.critical} critical, ${c.major} major, ${c.minor} minor\n${listed}${more}\n${fixHint}${left}`,
-  });
+  // Shown to the user only. Codex is not made to continue: the user decides whether to
+  // look ($codzee:show) or fix ($codzee:fix), and neither uses another review.
+  // Only findings on lines the task changed: the review covers whole files, which can hold an
+  // earlier task's or the user's own changes. $codzee:show still lists every finding.
+  const lines = await taskLines(cwd, task, (review.findings ?? []).map((f) => f.file)).catch(() => ({}));
+  const { kept, outside } = onChangedLines(review.findings, lines);
+  await say({ systemMessage: finishMessage({ ...review, findings: kept }, what, usageText, { outside }) });
 }
 
 main()

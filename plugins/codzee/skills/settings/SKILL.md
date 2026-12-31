@@ -19,15 +19,20 @@ After a change, say whether it applies to this repository or to all repositories
 settings, and explain in one line each:
 - **Automatic reviews**: Codex may start a Codzee review by itself when you ask it to review code,
   once per task after the changes are done.
-- **Review on finish**: when a task in which Codex changed code finishes, Codzee reviews
-  those changes once (including any commits Codex made) and shows what it found. Never after
-  each edit, never for changes only you made, never twice for the same changes. If the
-  review takes more than about 2 minutes, you get its ID to check later with `$codzee:fix`.
+- **Review on finish**: when a task in which Codex changed code finishes, Codzee reviews the files
+  that task changed once (including any commits Codex made) and shows a short list of the findings on the
+  lines it changed.
+  `$codzee:show` shows the full details and `$codzee:fix` fixes them, without using a review. Never after
+  each edit, never for changes you made before the task (unless Codex commits them), never twice for the same changes. If the
+  review takes more than about 2 minutes, `$codzee:show` shows it later.
 
 Both are off by default, because each review uses one of the monthly editor reviews
 (the limit comes from the account). After a change, call `status` and show the
 `reviews_left` line (if signed in).
 
-After turning review on finish on, also say: Codex runs a plugin's hooks only after you approve them. Open
-`/hooks` in the Codex CLI, or Settings > Hooks in the ChatGPT desktop app, and approve the three Codzee hooks.
-Codex asks again when an update changes them.
+While review on finish is on, the settings include `hooks`: whether Codex runs the Codzee hooks it needs.
+- `working`: say nothing about hooks.
+- `not_approved` or `not_confirmed`: show `hooks_next_step` once, as it is. Don't leave it out and don't add other steps.
+Never tell the user to approve the hooks or to start a new chat when `hooks` is `working` or missing.
+
+The setting is kept for the repository, so it also applies in its git worktrees (where the ChatGPT desktop app runs tasks).

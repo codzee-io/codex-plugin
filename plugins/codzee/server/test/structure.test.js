@@ -9,7 +9,7 @@ const PLUGIN = fileURLToPath(new URL("../../", import.meta.url));
 const REPO = path.join(PLUGIN, "../..");
 const read = (root, p) => fs.readFileSync(path.join(root, p), "utf8");
 const json = (root, p) => JSON.parse(read(root, p));
-const SKILLS = ["auto-review", "fix", "login", "logout", "review", "settings", "status"];
+const SKILLS = ["auto-review", "fix", "login", "logout", "review", "settings", "show", "status"];
 
 test("the marketplace lists the plugin at a path that holds it", () => {
   const market = json(REPO, ".agents/plugins/marketplace.json");
@@ -47,7 +47,7 @@ test("the MCP server is started by a path relative to the plugin", () => {
   assert.deepEqual(codzee.args, ["./server/dist/index.js"]);
   assert.ok(fs.existsSync(path.join(PLUGIN, codzee.args[0])));
   // Codex passes on only the variables named here.
-  assert.deepEqual(codzee.env_vars, ["CODZEE_HOME", "CODZEE_API_URL", "CODZEE_WEB_URL", "CODZEE_OPEN_BROWSER"]);
+  assert.deepEqual(codzee.env_vars, ["CODZEE_HOME", "CODZEE_API_URL", "CODZEE_WEB_URL", "CODZEE_OPEN_BROWSER", "CODEX_HOME"]);
   // Tool calls wait up to 4 minutes for a review.
   assert.ok(codzee.tool_timeout_sec > 240);
   // Nothing that spends a review or changes a setting is approved in advance.

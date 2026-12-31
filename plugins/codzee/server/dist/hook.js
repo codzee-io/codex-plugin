@@ -47,9 +47,9 @@ function readSettings() {
   const repos = s.repos && typeof s.repos === "object" ? s.repos : {};
   return { all, repos };
 }
-function getSettings(root = null) {
+function getSettings(root = null, checkout = null) {
   const { all, repos } = readSettings();
-  const own = root && repos[root] || {};
+  const own = { ...checkout && checkout !== root && repos[checkout] || {}, ...root && repos[root] || {} };
   const out = {};
   const source = {};
   for (const [o, { fallback, valid }] of Object.entries(OPTIONS)) {
@@ -80,22 +80,68 @@ function getTurn(sessionId) {
 function saveTurn(sessionId, state) {
   writeJSON(turnFile(sessionId), { ...state, at: Date.now() });
 }
+var hooksSeenFile = () => path.join(HOME, "hooks-seen.json");
+function getHooksSeen() {
+  return readJSON(hooksSeenFile(), null);
+}
+function markHooksRan(event, version) {
+  const seen = getHooksSeen();
+  const events = seen?.version === version && seen.events && typeof seen.events === "object" ? seen.events : {};
+  writeJSON(hooksSeenFile(), { version, events: { ...events, [event]: Date.now() } });
+}
+var noneLeftFile = () => path.join(HOME, "no-reviews-left.json");
+function noteReviewsLeft(token, me) {
+  if (!token || !me) return;
+  const until = Date.parse(me.resetsAt);
+  if (me.left <= 0 && Number.isFinite(until)) writeJSON(noneLeftFile(), { account: key(token), until });
+  else if (me.left > 0) fs.rmSync(noneLeftFile(), { force: true });
+}
+function noReviewsLeft(token) {
+  const n = readJSON(noneLeftFile(), null);
+  return Boolean(token && n && n.account === key(token) && n.until > Date.now());
+}
+
+// src/config.js
+var DEFAULT_API = "https://api.codzee.io";
+var DEFAULT_WEB = "https://www.codzee.io";
+function safeOrigin(value, fallback) {
+  const raw = (value ?? "").trim();
+  if (!raw) return fallback;
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    return fallback;
+  }
+  const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+  const okProtocol = url.protocol === "https:" || url.protocol === "http:" && local;
+  if (!okProtocol || url.username || url.password || url.search || url.hash) return fallback;
+  if (url.pathname !== "/" && url.pathname !== "") return fallback;
+  return url.origin;
+}
+var API_URL = safeOrigin(process.env.CODZEE_API_URL, DEFAULT_API);
+var WEB_URL = safeOrigin(process.env.CODZEE_WEB_URL, DEFAULT_WEB);
+var CLIENT = "codex";
+var VERSION = "1.1.0";
 
 // src/changes.js
 import { execFile } from "node:child_process";
 import fs2 from "node:fs/promises";
+import { existsSync, statSync } from "node:fs";
 import path2 from "node:path";
 import crypto2 from "node:crypto";
 var MAX_DIFF_CHARS = 4e5;
+var MAX_FILE_DIFF = 1e5;
 var MAX_FILES = 300;
 var MAX_PATH = 500;
 var MAX_BYTES = 5 * 1024 * 1024;
 var MAX_REMOTES = 5;
 var SNIFF_BYTES = 8e3;
 var NO_REMOTE = "This folder has no git remote";
-var NO_DEFAULT_BRANCH = "Couldn't find the remote's default branch. Run git fetch and try again.";
+var NO_DEFAULT_BRANCH = "Couldn't find the remote's default branch. Run git fetch (and git remote set-head origin --auto), then try again.";
 var SHALLOW = "This is a shallow clone. Run git fetch --unshallow and try again.";
 var NOT_REPO = "This folder isn't inside a git repository.";
+var noFolder = (dir) => `This folder doesn't exist: ${dir}`;
 var NO_COMMITS = "This repository has no commits yet.";
 var NO_GIT = "Git isn't installed or isn't on your PATH.";
 var CANT_READ = "Couldn't read your changes from git.";
@@ -105,11 +151,11 @@ var NOTHING_COMMITTED = "No commits on this branch yet";
 var SCOPES = ["all", "committed", "uncommitted"];
 var ChangeError = class extends Error {
 };
-var PRE = ["-c", "core.quotepath=off", "-c", "color.ui=false", "-c", "core.fsmonitor=false", "--no-pager"];
+var PRE = ["-c", "core.quotepath=off", "-c", "color.ui=false", "-c", "core.fsmonitor=false", "--no-pager", "--literal-pathspecs"];
 var DIFF = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/"];
-function rawGit(args, cwd) {
+function rawGit(args, cwd, input) {
   return new Promise((resolve, reject) => {
-    execFile(
+    const child = execFile(
       "git",
       [...PRE, ...args],
       { cwd, encoding: "buffer", maxBuffer: 32 * 1024 * 1024, windowsHide: true },
@@ -123,29 +169,62 @@ function rawGit(args, cwd) {
         });
       }
     );
+    if (input !== void 0) {
+      child.stdin.on("error", () => {
+      });
+      child.stdin.end(input);
+    }
   });
 }
-var git = (repo, args) => rawGit(args, repo.root);
+var git = (repo, args, input) => rawGit(args, repo.root, input);
 var text = (r) => r.stdout.toString("utf8");
+function checkFolder(dir) {
+  let ok = false;
+  try {
+    ok = existsSync(dir) && statSync(dir).isDirectory();
+  } catch {
+  }
+  if (!ok) throw new ChangeError(noFolder(dir));
+}
+var hasRemote = async (repo) => (await remotes(repo)).length > 0;
 async function openRepo(dir) {
+  checkFolder(dir);
   const r = await rawGit(["rev-parse", "--show-toplevel"], dir);
   if (r.code !== 0) throw new ChangeError(NOT_REPO);
-  return { root: text(r).trim() };
+  const root = text(r).trim();
+  return { root, settingsRoot: await mainCheckout(root) };
 }
+async function mainCheckout(root) {
+  const r = await rawGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], root);
+  const common = r.code === 0 ? text(r).trim().replace(/\\/g, "/").replace(/\/+$/, "") : "";
+  if (!common || path2.posix.basename(common) !== ".git") return root;
+  const main2 = path2.posix.dirname(common);
+  return sameFolder(main2, root) ? root : main2;
+}
+var sameFolder = (a, b) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
 var stripCredentials = (url) => url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, "$1").replace(/[?#].*$/, "");
+async function remoteNames(repo) {
+  const r = await git(repo, ["remote"]);
+  const names = r.code === 0 ? text(r).split("\n").map((n) => n.trim()).filter(Boolean) : [];
+  const rank = (n) => n === "origin" ? 0 : n === "upstream" ? 1 : 2;
+  return [...new Set(names)].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+}
 async function remotes(repo) {
   const out = [];
-  for (const name of ["origin", "upstream"]) {
+  for (const name of await remoteNames(repo)) {
     const r = await git(repo, ["remote", "get-url", name]);
     const url = r.code === 0 ? stripCredentials(text(r).trim()) : "";
-    if (url && url.length <= MAX_PATH) out.push(url);
+    if (url && url.length <= MAX_PATH && !out.includes(url)) out.push(url);
+    if (out.length >= MAX_REMOTES) break;
   }
-  return out.slice(0, MAX_REMOTES);
+  return out;
 }
 async function mergeBase(repo) {
   const head = await git(repo, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
   if (head.code !== 0) throw new ChangeError(NO_COMMITS);
-  for (const ref of ["origin/HEAD", "origin/main", "origin/master"]) {
+  const names = await remoteNames(repo);
+  const refs = [...names.map((n) => `${n}/HEAD`), ...names.flatMap((n) => [`${n}/main`, `${n}/master`])];
+  for (const ref of refs) {
     const r = await git(repo, ["merge-base", "HEAD", ref]);
     const sha = text(r).trim();
     if (r.code === 0 && /^[0-9a-f]{40}([0-9a-f]{24})?$/i.test(sha)) return sha;
@@ -153,7 +232,7 @@ async function mergeBase(repo) {
   const shallow = await git(repo, ["rev-parse", "--is-shallow-repository"]);
   throw new ChangeError(text(shallow).trim() === "true" ? SHALLOW : NO_DEFAULT_BRANCH);
 }
-var SECRET_EXT = /\.(?:pem|key|p12|pfx|jks|keystore|ppk)$/;
+var SECRET_EXT = /\.(?:pem|key|p8|p12|pfx|jks|keystore|ppk|tfvars|tfvars\.json|tfstate|kdbx|asc|gpg)$/;
 var SECRET_NAMES = /* @__PURE__ */ new Set([
   "id_rsa",
   "id_dsa",
@@ -165,19 +244,77 @@ var SECRET_NAMES = /* @__PURE__ */ new Set([
   ".netrc",
   ".git-credentials",
   ".htpasswd",
+  ".pgpass",
+  ".s3cfg",
+  ".boto",
+  ".dockercfg",
+  "kubeconfig",
   "credentials",
-  "credentials.json"
+  "credential",
+  "accesskeys.csv",
+  "credentials.csv"
 ]);
-var ENV_FILE = /^\.env(?:\..+)?$/;
-var SAFE_ENV = /\.(?:example|sample|template|dist|defaults?)$/;
+var SECRET_PREFIX = /^(?:kubeconfig|\.envrc)(?:[._-].*)?$|^[^/]*firebase-adminsdk[^/]*\.json$/;
+var SECRET_PATH = /(?:^|\/)\.docker\/config\.json$|(?:^|\/)\.kube\/config$|(?:^|\/)\.aws\/(?:credentials|config)$|(?:^|\/)\.ssh\/(?!known_hosts$|[^/]+\.pub$|config$)[^/]+$/;
+var CODE = /\.(?:[cm]?[jt]sx?|py|rb|go|java|kts?|rs|php|cs|swift|scala|dart|vue|svelte|lua|sh)$/;
+var ENV_FILE = /^\.env(?:[-_.].*)?$|^\.?[^/]+\.env(?:\.[^./]+)?$/;
+var SECRET_FILE = /(?:^|[._-])(?:secrets?|credentials?)(?:[._-][^/]*)?\.(?:json|ya?ml|toml|ini|txt|xml|properties|conf|cfg)$/;
+var SERVICE_ACCOUNT = /(?:^|[._-])service[-_]?account(?:[-_]?(?:key|keys|creds?|credentials)|[-_][0-9a-f]{6,})*\.json$/;
+var SAFE_COPY = /[._-](?:example|sample|template|dist|defaults?|schema)(?:\.[^.]+)?$/;
+var SAFE_ENV = /[._-](?:example|sample|template|dist|defaults?)$|^(?:example|sample|template)[._-]/;
+var BACKUP = /(?:\.(?:bak|backup|old|orig|save|swp)|~)+$/;
 function isSecretPath(p) {
-  const name = (p.split("/").pop() ?? "").toLowerCase();
-  if (ENV_FILE.test(name)) return !SAFE_ENV.test(name);
-  return SECRET_NAMES.has(name) || SECRET_EXT.test(name);
+  const full = p.toLowerCase();
+  if (SECRET_PATH.test(full)) return true;
+  const name = (full.split("/").pop() ?? "").replace(BACKUP, "");
+  if (SECRET_NAMES.has(name) || SECRET_EXT.test(name) || SECRET_PREFIX.test(name)) return true;
+  const sharedCopy = SAFE_COPY.test(name);
+  if (ENV_FILE.test(name) && (name.startsWith(".env") || !CODE.test(name))) return !SAFE_ENV.test(name);
+  if (SECRET_FILE.test(name) || SERVICE_ACCOUNT.test(name)) return !sharedCopy;
+  return false;
+}
+function unquote(p) {
+  if (!p.startsWith('"')) return p;
+  const bytes = [];
+  const body = p.slice(1, -1);
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c !== "\\") {
+      bytes.push(...Buffer.from(c, "utf8"));
+      continue;
+    }
+    const n = body[++i];
+    if (/[0-7]/.test(n)) {
+      bytes.push(parseInt(body.slice(i, i + 3), 8));
+      i += 2;
+    } else bytes.push({ n: 10, t: 9, r: 13, '"': 34, "\\": 92, a: 7, b: 8, f: 12, v: 11 }[n] ?? n.charCodeAt(0));
+  }
+  return Buffer.from(bytes).toString("utf8");
 }
 function chunkPaths(chunk) {
-  const m = chunk.match(/^diff --git "?a\/(.+?)"? "?b\/(.+?)"?$/m);
-  return m ? [m[1], m[2]] : [];
+  const out = /* @__PURE__ */ new Set();
+  const minus = /^--- (?:"?a\/.*|\/dev\/null)$/m.exec(chunk);
+  const plus = /^\+\+\+ (?:"?b\/.*|\/dev\/null)$/m.exec(chunk);
+  for (const m of [minus, plus]) {
+    if (!m) continue;
+    const raw = m[0].slice(4);
+    if (raw !== "/dev/null") out.add(unquote(raw.replace(/\t$/, "")).replace(/^[ab]\//, ""));
+  }
+  if (out.size > 0) return [...out];
+  const header = /^diff --git (.+)$/m.exec(chunk)?.[1];
+  if (!header) return [];
+  if (header.startsWith('"')) {
+    const m = /^("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*"|.+)$/.exec(header);
+    if (!m) return [];
+    return [.../* @__PURE__ */ new Set([unquote(m[1]).slice(2), unquote(m[2]).slice(2)])];
+  }
+  const half = (header.length - 1) / 2;
+  if (Number.isInteger(half) && header[half] === " ") {
+    const a = header.slice(0, half);
+    const b = header.slice(half + 1);
+    if (a.startsWith("a/") && b.startsWith("b/") && a.slice(2) === b.slice(2)) return [a.slice(2)];
+  }
+  return [];
 }
 var LINK_MODES = /* @__PURE__ */ new Set(["120000", "160000"]);
 async function changedEntries(repo, from, to) {
@@ -203,12 +340,12 @@ async function changedEntries(repo, from, to) {
   return out;
 }
 var changedPaths = async (repo, from, to) => (await changedEntries(repo, from, to)).filter((f) => !f.link);
-async function diffText(repo, from, to) {
+async function diffChunks(repo, from, to) {
   const r = await git(repo, ["diff", ...DIFF, from, ...to ? [to] : [], "--"]);
   if (r.code !== 0) throw new ChangeError(CANT_READ);
   return text(r).split(/^(?=diff --git )/m).filter(
-    (c) => !/^Binary files .* differ$/m.test(c) && !/^GIT binary patch$/m.test(c) && !/^(?:(?:old|new|deleted file|new file) mode|index \S+) (?:120000|160000)$/m.test(c) && !/^Subproject commit /m.test(c) && (c.trim() === "" || chunkPaths(c).length > 0 && !chunkPaths(c).some(isSecretPath))
-  ).join("");
+    (c) => c.trim() !== "" && !/^Binary files .* differ$/m.test(c) && !/^GIT binary patch$/m.test(c) && !/^(?:(?:old|new|deleted file|new file) mode|index \S+) (?:120000|160000)$/m.test(c) && !/^Subproject commit /m.test(c) && chunkPaths(c).length > 0 && !chunkPaths(c).some(isSecretPath)
+  ).map((c) => ({ paths: chunkPaths(c), text: c }));
 }
 function newFileDiff(p, content) {
   let out = `diff --git a/${p} b/${p}
@@ -218,7 +355,7 @@ new file mode 100644
   const endsWithNewline = content.endsWith("\n");
   const lines = (endsWithNewline ? content.slice(0, -1) : content).split("\n");
   out += `--- /dev/null
-+++ b/${p}
++++ b/${p}${p.includes(" ") ? "	" : ""}
 @@ -0,0 +1${lines.length === 1 ? "" : `,${lines.length}`} @@
 `;
   out += lines.map((l) => `+${l}
@@ -226,7 +363,7 @@ new file mode 100644
   if (!endsWithNewline) out += "\\ No newline at end of file\n";
   return out;
 }
-var tooLarge = (p) => `${p} is too large to review (over 5 MB).`;
+var LARGE = "large";
 async function readWorkingFile(root, p) {
   const abs = path2.join(root, p);
   let st;
@@ -246,17 +383,16 @@ async function readWorkingFile(root, p) {
     } finally {
       await fh.close();
     }
-    if (st.size > MAX_BYTES) throw new ChangeError(tooLarge(p));
+    if (st.size > MAX_BYTES) return LARGE;
     return (await fs2.readFile(abs)).toString("utf8");
-  } catch (err) {
-    if (err instanceof ChangeError) throw err;
+  } catch {
     return null;
   }
 }
 async function readHeadFile(repo, p) {
   const size = await git(repo, ["cat-file", "-s", `HEAD:${p}`]);
   if (size.code !== 0) return null;
-  if (Number(text(size).trim()) > MAX_BYTES) throw new ChangeError(tooLarge(p));
+  if (Number(text(size).trim()) > MAX_BYTES) return LARGE;
   const r = await git(repo, ["show", `HEAD:${p}`]);
   if (r.code !== 0) return null;
   return r.stdout.subarray(0, SNIFF_BYTES).includes(0) ? "skip" : text(r);
@@ -313,7 +449,7 @@ async function availability(repo) {
     uncommitted: uncommitted ? null : NOTHING_UNCOMMITTED
   };
 }
-async function collectChanges(dir, scope) {
+async function collectChanges(dir, scope, { only } = {}) {
   if (!SCOPES.includes(scope)) throw new ChangeError(`Unknown scope "${scope}". Use all, committed or uncommitted.`);
   const repo = await openRepo(dir);
   const remoteList = await remotes(repo);
@@ -321,6 +457,8 @@ async function collectChanges(dir, scope) {
   const base = await mergeBase(repo);
   const reason = (await availability(repo))[scope];
   if (reason) throw new ChangeError(reason);
+  const wanted = only ? new Set(only) : null;
+  const keep = (p) => !wanted || wanted.has(p);
   let changed;
   let committedToo = [];
   let untracked = [];
@@ -335,6 +473,9 @@ async function collectChanges(dir, scope) {
     committedToo = await changedPaths(repo, base, "HEAD");
     untracked = await untrackedFiles(repo);
   }
+  changed = changed.filter((f) => keep(f.path));
+  untracked = untracked.filter(keep);
+  if (wanted) committedToo = committedToo.filter((f) => keep(f.path));
   const leftOut = [
     ...new Set([...changed, ...committedToo].map((f) => f.path).concat(untracked).filter(isSecretPath))
   ].sort();
@@ -345,89 +486,252 @@ async function collectChanges(dir, scope) {
   if (toSend.size > MAX_FILES) throw new ChangeError(`Too many changed files to review at once (${MAX_FILES} at most).`);
   const longPath = [...toSend].find((p) => p.length > MAX_PATH);
   if (longPath) throw new ChangeError(`A file path is too long to review (over ${MAX_PATH} characters): ${longPath.slice(0, 60)}...`);
-  const contents = /* @__PURE__ */ new Map();
-  let diff = scope === "committed" ? await diffText(repo, base, "HEAD") : scope === "all" ? await diffText(repo, base) : await diffText(repo, "HEAD");
-  for (const p of untracked) {
-    const c = await readWorkingFile(repo.root, p);
-    if (c === "skip" || c === null) {
-      toSend.delete(p);
+  const large = /* @__PURE__ */ new Set();
+  const files = [];
+  const untrackedSet = new Set(untracked);
+  for (const p of toSend) {
+    const read = fromHead && !untrackedSet.has(p) ? await readHeadFile(repo, p) : await readWorkingFile(repo.root, p);
+    if (read === LARGE) {
+      large.add(p);
       continue;
     }
-    contents.set(p, c);
-    diff += newFileDiff(p, c);
+    if (read === "skip" || read === null && untrackedSet.has(p)) continue;
+    files.push({ path: p, content: read });
   }
+  const chunks = scope === "committed" ? await diffChunks(repo, base, "HEAD") : scope === "all" ? await diffChunks(repo, base) : await diffChunks(repo, "HEAD");
+  const parts = chunks.filter((c) => c.paths.some(keep) && !c.paths.some((p) => large.has(p)));
+  for (const f of files) if (untrackedSet.has(f.path)) parts.push({ paths: [f.path], text: newFileDiff(f.path, f.content) });
+  for (const c of parts) if (c.text.length > MAX_FILE_DIFF) for (const p of c.paths) large.add(p);
+  const diff = parts.filter((c) => !c.paths.some((p) => large.has(p))).map((c) => c.text).join("");
+  const sentFiles = files.filter((f) => !large.has(f.path));
   if (diff.length > MAX_DIFF_CHARS) {
     throw tooLargeDiff();
   }
-  const files = [];
-  for (const p of toSend) {
-    let c = contents.get(p);
-    if (c === void 0) {
-      const read = fromHead ? await readHeadFile(repo, p) : await readWorkingFile(repo.root, p);
-      if (read === "skip") continue;
-      c = read;
-    }
-    files.push({ path: p, content: c });
+  const leftOutLarge = [...large].sort();
+  if (!/^@@ /m.test(diff)) {
+    const notes = [
+      leftOut.length > 0 ? ` Files that look like they hold secrets are never sent: ${leftOut.join(", ")}.` : "",
+      leftOutLarge.length > 0 ? ` Files too large to review are left out: ${leftOutLarge.join(", ")}.` : ""
+    ].join("");
+    throw new ChangeError(notes ? `${NOTHING}.${notes}` : NOTHING);
   }
-  if (diff.trim() === "" && files.length === 0) {
-    throw new ChangeError(
-      leftOut.length > 0 ? `${NOTHING}. Files that look like they hold secrets are never sent: ${leftOut.join(", ")}.` : NOTHING
-    );
-  }
-  const input = { remotes: remoteList, scope, baseSha: base, diff, files };
+  const input = { remotes: remoteList, scope, baseSha: base, diff, files: sentFiles };
   if (Buffer.byteLength(JSON.stringify(input), "utf8") > MAX_BYTES) {
     throw new ChangeError("These changes are too large to send for review (over 5 MB). Review fewer files at a time.");
   }
-  return { root: repo.root, input, leftOut };
+  return { root: repo.root, input, leftOut, leftOutLarge };
 }
 var tooLargeDiff = () => new ChangeError(
   `These changes are too large to review (over ${MAX_DIFF_CHARS.toLocaleString("en-US")} characters of diff). Review fewer files at a time.`
 );
-async function fingerprint(dir) {
-  const repo = await openRepo(dir);
-  const h = crypto2.createHash("sha256");
-  const head = await git(repo, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
-  h.update(text(head));
-  const diff = await git(repo, head.code === 0 ? ["diff", ...DIFF, "HEAD", "--"] : ["diff", ...DIFF, "--"]);
-  h.update(diff.stdout);
-  const others = await git(repo, ["ls-files", "--others", "--exclude-standard", "-z"]);
-  for (const p of text(others).split("\0").filter(Boolean).sort()) {
-    h.update(`\0${p}\0`);
+var hashOf = (data) => crypto2.createHash("sha256").update(data).digest("hex");
+var KEEP_FILES = 200;
+var KEEP_BYTES = 20 * 1024 * 1024;
+async function workingStates(repo, paths) {
+  const out = {};
+  const keep = [];
+  const hashOnly = [];
+  let bytes = 0;
+  for (const p of paths) {
     try {
-      const st = await fs2.stat(path2.join(repo.root, p));
-      h.update(st.size > MAX_BYTES ? `${st.size}:${st.mtimeMs}` : await fs2.readFile(path2.join(repo.root, p)));
+      const st = await fs2.lstat(path2.join(repo.root, p));
+      if (!st.isFile()) {
+        out[p] = st.isSymbolicLink() ? "link" : "other";
+        continue;
+      }
+      const store = !isSecretPath(p) && st.size <= MAX_BYTES && keep.length < KEEP_FILES && bytes + st.size <= KEEP_BYTES;
+      if (store) bytes += st.size;
+      (store ? keep : hashOnly).push(p);
     } catch {
+      out[p] = "missing";
     }
   }
+  const hash = async (list, flags) => {
+    const plain = list.filter((p) => !p.includes("\n"));
+    if (plain.length > 1) {
+      const r = await git(repo, ["hash-object", ...flags, "--stdin-paths"], plain.join("\n") + "\n");
+      const ids = r.code === 0 ? text(r).split("\n").map((l) => l.trim()).filter(Boolean) : [];
+      if (ids.length === plain.length) {
+        plain.forEach((p, k) => out[p] = ids[k]);
+        list = list.filter((p) => p.includes("\n"));
+      }
+    }
+    for (let i = 0; i < list.length; i += 100) {
+      const group = list.slice(i, i + 100);
+      const r = await git(repo, ["hash-object", ...flags, "--", ...group]);
+      const ids = r.code === 0 ? text(r).split("\n").map((l) => l.trim()) : [];
+      for (const [k, p] of group.entries()) {
+        if (ids[k]) out[p] = ids[k];
+        else {
+          let one = await git(repo, ["hash-object", ...flags, "--", p]);
+          if (one.code !== 0 && flags.length > 0) one = await git(repo, ["hash-object", "--", p]);
+          out[p] = one.code === 0 ? text(one).trim() : "missing";
+        }
+      }
+    }
+  };
+  await hash(keep, ["-w"]);
+  await hash(hashOnly, []);
+  return out;
+}
+var BLOB = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+async function changedRanges(repo, from, to) {
+  if (!BLOB.test(from ?? "") || !BLOB.test(to ?? "")) return null;
+  const r = await git(repo, ["diff", "-U0", "--no-color", "--no-ext-diff", from, to]);
+  if (r.code !== 0) return null;
+  const ranges = [];
+  for (const m of text(r).matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
+    const start = Number(m[1]);
+    const count = m[2] === void 0 ? 1 : Number(m[2]);
+    ranges.push(count === 0 ? [Math.max(start, 1), Math.max(start, 1)] : [start, start + count - 1]);
+  }
+  return ranges.length > 0 ? ranges : null;
+}
+async function commitStates(repo, sha, paths) {
+  const out = Object.fromEntries(paths.map((p) => [p, "missing"]));
+  if (!sha) return out;
+  for (let i = 0; i < paths.length; i += 100) {
+    const r = await git(repo, ["ls-tree", "-z", "--full-tree", sha, "--", ...paths.slice(i, i + 100)]);
+    if (r.code !== 0) continue;
+    for (const entry of text(r).split("\0")) {
+      const m = /^(\d+) (\w+) (\w+)\t(.+)$/s.exec(entry);
+      if (m) out[m[4]] = m[1] === "120000" ? "link" : m[2] === "blob" ? m[3] : "other";
+    }
+  }
+  return out;
+}
+async function snapshot(dir) {
+  const repo = await openRepo(dir);
+  const head = await git(repo, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
   const headSha = head.code === 0 ? text(head).trim() : null;
-  return { root: repo.root, head: headSha, fingerprint: h.digest("hex") };
+  const st = await git(repo, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]);
+  const dirty = [];
+  if (st.code === 0) {
+    for (const entry of text(st).split("\0")) if (entry.length >= 4) dirty.push(entry.slice(3));
+  }
+  const files = await workingStates(repo, dirty);
+  const fingerprint = hashOf(JSON.stringify([headSha, Object.entries(files).sort()]));
+  return { root: repo.root, head: headSha, files, fingerprint };
+}
+var CLOCK_SLACK_S = 5;
+async function taskCommits(repo, oldHead, newHead, startedAt) {
+  if (!oldHead || !newHead || oldHead === newHead) return [];
+  const log = await git(repo, ["log", "--format=%H %ct %ce", "--cherry-pick", "--right-only", "--no-merges", `${oldHead}...${newHead}`]);
+  if (log.code !== 0) return [];
+  const since = Math.floor(startedAt / 1e3) - CLOCK_SLACK_S;
+  const sides = async (side) => {
+    const r = await git(repo, ["log", "--format=%H %an%x1f%ae%x1f%at%x1f%s", side, `${oldHead}...${newHead}`]);
+    return (r.code === 0 ? text(r).split("\n").filter(Boolean) : []).map((l) => [l.slice(0, l.indexOf(" ")), l.slice(l.indexOf(" ") + 1)]);
+  };
+  const earlier = /* @__PURE__ */ new Map();
+  for (const [sha, key2] of await sides("--left-only")) earlier.set(key2, [...earlier.get(key2) ?? [], sha]);
+  const keyOf = new Map(await sides("--right-only"));
+  const rebasedCopy = async (sha) => {
+    const twins = earlier.get(keyOf.get(sha));
+    if (!twins) return false;
+    const mine = await changedLines(repo, sha);
+    for (const twin of twins) if (await changedLines(repo, twin) === mine) return true;
+    return false;
+  };
+  const recent = [];
+  for (const [sha, t, ce] of text(log).split("\n").map((l) => l.trim().split(" "))) {
+    if (sha && Number(t) >= since && !await rebasedCopy(sha)) recent.push([sha, t, ce]);
+  }
+  if (recent.length === 0) return [];
+  const local = await git(repo, ["rev-list", newHead, "--not", oldHead, "--remotes"]);
+  const notOnRemote = new Set(local.code === 0 ? text(local).split("\n").map((l) => l.trim()).filter(Boolean) : []);
+  const ident = await git(repo, ["var", "GIT_COMMITTER_IDENT"]);
+  const myEmail = ident.code === 0 ? (/<([^>]*)>/.exec(text(ident))?.[1] ?? "").toLowerCase() : "";
+  return recent.filter(([sha, , ce]) => notOnRemote.has(sha) || myEmail && (ce ?? "").toLowerCase() === myEmail).map(([sha]) => sha);
+}
+async function changedLines(repo, sha) {
+  const r = await git(repo, ["show", "-U0", "--format=", "--no-color", "--no-ext-diff", "--no-renames", sha]);
+  if (r.code !== 0) return `?${sha}`;
+  return hashOf(
+    text(r).split("\n").filter((l) => !l.startsWith("@@") && !l.startsWith("index ")).join("\n")
+  );
+}
+async function replaced(repo, old, commits) {
+  const parents = async (sha) => {
+    const r2 = await git(repo, ["rev-parse", `${sha}^@`]);
+    return r2.code === 0 ? text(r2).trim() : null;
+  };
+  const was = await parents(old);
+  if (was === null) return false;
+  let same = false;
+  for (const sha of commits) if (await parents(sha) === was) same = true;
+  if (!same) return false;
+  const r = await git(repo, ["for-each-ref", "--contains", old, "--format=%(refname)", "refs/heads"]);
+  return r.code === 0 && text(r).trim() === "";
+}
+async function commitPaths(repo, sha) {
+  const r = await git(repo, ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", "--no-renames", sha]);
+  return new Set(r.code === 0 ? text(r).split("\0").filter(Boolean) : []);
+}
+async function taskMerges(repo, oldHead, newHead, startedAt) {
+  if (!oldHead || !newHead || oldHead === newHead) return [];
+  const r = await git(repo, ["log", "--format=%H %ct", "--merges", newHead, "--not", oldHead, "--remotes"]);
+  if (r.code !== 0) return [];
+  const since = Math.floor(startedAt / 1e3) - CLOCK_SLACK_S;
+  return text(r).split("\n").map((l) => l.trim().split(" ")).filter(([sha, t]) => sha && Number(t) >= since).map(([sha]) => sha);
+}
+async function changedByTask(dir, before, startedAt) {
+  const repo = await openRepo(dir);
+  const now = await snapshot(dir);
+  if (!before?.files || typeof before.files !== "object") return { paths: [], committed: false, now, unknownStart: true };
+  const was = before.files;
+  const candidates = [.../* @__PURE__ */ new Set([...Object.keys(was), ...Object.keys(now.files)])];
+  const wasClean = await commitStates(repo, before.head, candidates.filter((p) => !(p in was)));
+  const nowClean = await commitStates(repo, now.head, candidates.filter((p) => !(p in now.files)));
+  const paths = /* @__PURE__ */ new Set();
+  const states = {};
+  for (const p of candidates) {
+    const a = p in was ? was[p] : wasClean[p];
+    const b = p in now.files ? now.files[p] : nowClean[p];
+    states[p] = [a, b];
+    if (a !== b) paths.add(p);
+  }
+  const commits = await taskCommits(repo, before.head, now.head, startedAt);
+  for (const sha of commits) {
+    const r = await git(repo, ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", "--no-renames", sha]);
+    if (r.code === 0) for (const p of text(r).split("\0").filter(Boolean)) paths.add(p);
+  }
+  const merges = await taskMerges(repo, before.head, now.head, startedAt);
+  for (const sha of merges) {
+    const r = await git(repo, ["diff-tree", "--cc", "--no-commit-id", "--name-only", "-z", sha]);
+    if (r.code === 0) for (const p of text(r).split("\0").filter(Boolean)) paths.add(p);
+  }
+  const others = [...paths].filter((p) => !(p in states));
+  const amended = others.length > 0 && before.head && await replaced(repo, before.head, commits);
+  const own = amended ? await commitPaths(repo, before.head) : /* @__PURE__ */ new Set();
+  if (others.length > 0) {
+    const a = await commitStates(repo, before.head, others);
+    const b = await commitStates(repo, now.head, others);
+    for (const p of others) {
+      states[p] = [a[p], b[p]];
+      if (own.has(p) && a[p] === b[p]) paths.delete(p);
+    }
+  }
+  const ends = Object.fromEntries([...paths].map((p) => [p, states[p] ?? null]));
+  return { paths: [...paths].sort(), committed: commits.length + merges.length > 0, now, ends, from: before.head };
+}
+async function taskLines(dir, task, files) {
+  const repo = await openRepo(dir);
+  const lines = {};
+  for (const p of new Set(files)) {
+    if (!task.paths.includes(p)) continue;
+    let [a, b] = task.ends?.[p] ?? [];
+    if (a === void 0 || b === void 0) {
+      a = (await commitStates(repo, task.from, [p]))[p];
+      b = (await commitStates(repo, task.now.head, [p]))[p];
+    }
+    lines[p] = await changedRanges(repo, a, b);
+  }
+  return lines;
 }
 
 // src/review.js
 import crypto3 from "node:crypto";
-
-// src/config.js
-var DEFAULT_API = "https://api.codzee.io";
-var DEFAULT_WEB = "https://www.codzee.io";
-function safeOrigin(value, fallback) {
-  const raw = (value ?? "").trim();
-  if (!raw) return fallback;
-  let url;
-  try {
-    url = new URL(raw);
-  } catch {
-    return fallback;
-  }
-  const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
-  const okProtocol = url.protocol === "https:" || url.protocol === "http:" && local;
-  if (!okProtocol || url.username || url.password || url.search || url.hash) return fallback;
-  if (url.pathname !== "/" && url.pathname !== "") return fallback;
-  return url.origin;
-}
-var API_URL = safeOrigin(process.env.CODZEE_API_URL, DEFAULT_API);
-var WEB_URL = safeOrigin(process.env.CODZEE_WEB_URL, DEFAULT_WEB);
-var CLIENT = "codex";
-var VERSION = "1.0.3";
 
 // src/api.js
 var NOT_SIGNED_IN = "Not signed in to Codzee. Run $codzee:login to sign in.";
@@ -596,7 +900,7 @@ var RATE_LIMIT_WAIT_MS = 1e4;
 var ReviewError = class extends Error {
 };
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-var hashInput = (input) => crypto3.createHash("sha256").update(JSON.stringify(input)).digest("hex");
+var hashInput = ({ remotes: remotes2, baseSha, diff, files }) => crypto3.createHash("sha256").update(JSON.stringify({ remotes: remotes2, baseSha, diff, files })).digest("hex");
 function requireToken() {
   const token = getToken();
   if (!token) throw new ReviewError(NOT_SIGNED_IN);
@@ -627,7 +931,7 @@ async function waitForReview(token, id, maxWaitMs) {
   }
   return { status: "running", summary: null, message: null, findings: [] };
 }
-function record(root, scope, id, inputHash, review, leftOut) {
+function record(root, scope, id, inputHash, review, leftOut, leftOutLarge) {
   const rec = {
     id,
     scope,
@@ -636,39 +940,44 @@ function record(root, scope, id, inputHash, review, leftOut) {
     summary: review.summary,
     message: review.message,
     findings: review.findings,
-    leftOut
+    leftOut,
+    leftOutLarge
   };
   saveLastReview(root, rec);
   return rec;
 }
-async function runReview({ dir, scope, maxWaitMs }) {
+async function runReview({ dir, scope, maxWaitMs, only }) {
   const token = requireToken();
-  const { root, input, leftOut } = await collectChanges(dir, scope);
+  const { root, input, leftOut, leftOutLarge } = await collectChanges(dir, scope, { only });
   const inputHash = hashInput(input);
   const last = getLastReview(root);
   if (last && last.inputHash === inputHash) {
     if (last.status === "done") {
       const usage2 = await getUsage(token).catch(() => null);
+      noteReviewsLeft(token, usage2);
       return { review: last, usage: usage2, usageText: usageLine(usage2), cached: true };
     }
     if (last.status === "running") {
       const review2 = await waitForReview(token, last.id, maxWaitMs);
-      const rec2 = record(root, scope, last.id, inputHash, review2, leftOut);
+      const rec2 = record(root, last.scope ?? scope, last.id, inputHash, review2, leftOut, leftOutLarge);
       const usage2 = await getUsage(token).catch(() => null);
+      noteReviewsLeft(token, usage2);
       return { review: rec2, usage: usage2, usageText: usageLine(usage2), cached: false };
     }
   }
   const before = await getUsage(token);
+  noteReviewsLeft(token, before);
   if (before.left <= 0) {
     throw new ReviewError(`No editor reviews left. ${usageLine(before)}.`);
   }
   const started = await api.startReview(token, input);
   if (!started.ok) throw new ReviewError(started.message);
   const id = started.value.id;
-  saveLastReview(root, { id, scope, inputHash, status: "running", findings: [], leftOut });
+  saveLastReview(root, { id, scope, inputHash, status: "running", findings: [], leftOut, leftOutLarge });
   const review = await waitForReview(token, id, maxWaitMs);
-  const rec = record(root, scope, id, inputHash, review, leftOut);
+  const rec = record(root, scope, id, inputHash, review, leftOut, leftOutLarge);
   const usage = await getUsage(token).catch(() => null);
+  noteReviewsLeft(token, usage);
   return { review: rec, usage, usageText: usageLine(usage), cached: false };
 }
 var ORDER = { critical: 0, major: 1, minor: 2 };
@@ -680,16 +989,88 @@ function countBySeverity(findings) {
   for (const f of findings) c[f.severity]++;
   return c;
 }
-function findingLine(f) {
-  const where = f.startLine && f.startLine !== f.line ? `${f.file}:${f.startLine}-${f.line}` : `${f.file}:${f.line}`;
-  const firstLine = f.body.split("\n")[0].slice(0, 200);
-  return `- [${f.severity}] ${where} (${f.category}) ${firstLine}`;
+function findingTitle(f) {
+  const body = String(f.body ?? "").trim();
+  const bold = /^\*\*(.+?)\*\*/.exec(body);
+  let title = (bold ? bold[1] : body.split("\n")[0].split(/(?<=\.)\s/)[0]).replace(/[*`]/g, "").trim();
+  title = title.replace(/\.$/, "");
+  if (title.length > 90) title = `${title.slice(0, 89).replace(/\s+\S*$/, "")}\u2026`;
+  return title || f.category || "Problem";
 }
+var where = (f) => f.startLine && f.startLine !== f.line ? `${f.file}:${f.startLine}-${f.line}` : `${f.file}:${f.line}`;
+function findingLine(f) {
+  return `${where(f)}  ${findingTitle(f)}`;
+}
+var MAX_LISTED = 8;
+var LABEL = { critical: "Critical", major: "Major", minor: "Minor" };
+function countWords(c) {
+  const parts = ["critical", "major", "minor"].filter((s) => c[s] > 0).map((s) => `${c[s]} ${s}`);
+  if (parts.length === 0) return "no problems";
+  const n = c.critical + c.major + c.minor;
+  return `${parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0]} problem${n === 1 ? "" : "s"}`;
+}
+var SLACK = 1;
+function onChangedLines(findings, changed) {
+  const kept = [];
+  let outside = 0;
+  for (const f of findings ?? []) {
+    const ranges = changed?.[f.file];
+    const end = f.line === null || f.line === void 0 || f.line === "" ? NaN : Number(f.line);
+    if (!ranges || !Number.isFinite(end)) {
+      kept.push(f);
+      continue;
+    }
+    const start = f.startLine === null || f.startLine === void 0 || !Number.isFinite(Number(f.startLine)) ? end : Number(f.startLine);
+    if (ranges.some(([a, b]) => start <= b + SLACK && end >= a - SLACK)) kept.push(f);
+    else outside += 1;
+  }
+  return { kept, outside };
+}
+function finishMessage(review, what, usageText, { outside = 0 } = {}) {
+  const findings = sortFindings(review.findings ?? []);
+  const c = countBySeverity(findings);
+  const lines = [`Codzee found ${countWords(c)} in ${what}.`];
+  let listed = 0;
+  for (const sev of ["critical", "major", "minor"]) {
+    const group = findings.filter((f) => f.severity === sev);
+    if (group.length === 0 || listed >= MAX_LISTED) continue;
+    lines.push("", LABEL[sev]);
+    for (const f of group.slice(0, MAX_LISTED - listed)) lines.push(`  ${findingLine(f)}`);
+    listed += Math.min(group.length, MAX_LISTED - listed);
+  }
+  if (findings.length > listed) lines.push(`  \u2026and ${findings.length - listed} more`);
+  if (findings.length > 0) {
+    const fix = c.critical + c.major > 0 ? "$codzee:fix to fix the critical and major ones" : "$codzee:fix minor to fix them";
+    lines.push("", `$codzee:show for the full details \xB7 ${fix}`);
+  }
+  if (outside > 0) {
+    const them = outside === 1 ? "1 more finding is" : `${outside} more findings are`;
+    lines.push(`${findings.length > 0 ? "" : "\n"}${them} on lines this task didn't change: $codzee:show lists every finding.`);
+  }
+  const notSent = [
+    ...(review.leftOut ?? []).map((p) => `${p} (looks like a secret)`),
+    ...(review.leftOutLarge ?? []).map((p) => `${p} (too large)`)
+  ];
+  if (notSent.length > 0) {
+    const more = notSent.length > 3 ? `, and ${notSent.length - 3} more` : "";
+    lines.push(`Not reviewed: ${notSent.slice(0, 3).join(", ")}${more}.`);
+  }
+  if (usageText) lines.push(`${usageText}.`);
+  return lines.join("\n");
+}
+
+// src/hook-text.js
+var COMING_LINE = "Codzee is reviewing these changes now. The findings appear below in about a minute.";
+var COMING = `Codzee review on finish is on for this repository. If you create, change or delete any file of this repository in this task, end your final answer with this line, as it is: "${COMING_LINE}" If you change no file, don't write it.`;
 
 // src/hook.js
 var WAIT_MS = Math.min(Number(process.env.CODZEE_FINISH_WAIT_MS) || 12e4, 17e4);
-var MAX_LISTED = 15;
+var STARTED = Date.now();
+var DEADLINE_MS = 17e4;
+var LATE = Symbol("late");
 var EDIT_TOOLS = /* @__PURE__ */ new Set(["apply_patch"]);
+var FIX_COMMAND = /^\[?\$codzee:fix\b/;
+var NOTHING_SAID = "Codzee had nothing to review in this task's changes.";
 async function readStdin() {
   let data = "";
   for await (const chunk of process.stdin) data += chunk;
@@ -700,26 +1081,54 @@ async function readStdin() {
   }
 }
 var say = (obj) => new Promise((resolve) => process.stdout.write(JSON.stringify(obj), resolve));
+var sleep2 = (ms) => new Promise((r) => setTimeout(r, ms).unref());
+var isFix = (prompt) => {
+  const lines = String(prompt ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+  return lines.length > 0 && (FIX_COMMAND.test(lines[0]) || FIX_COMMAND.test(lines[lines.length - 1]));
+};
+var baseline = (snap) => ({ root: snap.root, head: snap.head, files: snap.files, fingerprint: snap.fingerprint });
 async function main() {
   const event = process.argv[2];
   const input = await readStdin();
-  if (!getToken()) return;
+  if (["prompt", "tool", "stop"].includes(event)) {
+    try {
+      markHooksRan(event, VERSION);
+    } catch {
+    }
+  }
+  const token = getToken();
+  if (!token) return;
   const cwd = input.cwd || process.cwd();
-  let root;
+  let repo;
   try {
-    root = (await openRepo(cwd)).root;
+    repo = await openRepo(cwd);
   } catch {
     return;
   }
-  if (!getSettings(root).reviewOnFinish) return;
+  if (!getSettings(repo.settingsRoot, repo.root).reviewOnFinish) return;
   const session = input.session_id;
   if (event === "prompt") {
-    const snap2 = await fingerprint(cwd);
-    saveTurn(session, { root: snap2.root, fingerprint: snap2.fingerprint, head: snap2.head, edited: false, ranBash: false });
+    const running = getTurn(session);
+    const fixing = isFix(input.prompt);
+    const unfinished = running && running.root === repo.root && running.files && (running.edited || running.ranBash);
+    let keep = unfinished && !(running.fixing && !fixing);
+    let start = null;
+    if (keep && fixing && !running.fixing) {
+      const task2 = await changedByTask(cwd, running, running.startedAt ?? Date.now());
+      if (task2.unknownStart || task2.paths.length === 0) {
+        keep = false;
+        start = task2.now;
+      }
+    }
+    if (!keep) {
+      saveTurn(session, { ...baseline(start ?? await snapshot(cwd)), edited: false, ranBash: false, fixing, noRemoteSaid: running?.noRemoteSaid, startedAt: Date.now() });
+    }
+    const reviewing = keep ? !running.fixing : !fixing;
+    if (reviewing && !noReviewsLeft(token) && await hasRemote(repo)) await new Promise((r) => process.stdout.write(COMING, r));
     return;
   }
   const turn = getTurn(session);
-  if (!turn || turn.root !== root) return;
+  if (!turn || turn.root !== repo.root) return;
   if (event === "tool") {
     const name = input.tool_name;
     if (EDIT_TOOLS.has(name)) turn.edited = true;
@@ -728,30 +1137,52 @@ async function main() {
     saveTurn(session, turn);
     return;
   }
-  if (event !== "stop" || input.stop_hook_active) return;
+  if (event !== "stop") return;
   if (!turn.edited && !turn.ranBash) return;
-  const snap = await fingerprint(cwd);
-  if (snap.fingerprint === turn.fingerprint) return;
-  saveTurn(session, { ...turn, fingerprint: snap.fingerprint, head: snap.head, edited: false, ranBash: false });
-  const committedDuringTask = turn.head && snap.head && turn.head !== snap.head;
-  const scope = committedDuringTask ? "all" : "uncommitted";
+  const task = await changedByTask(cwd, turn, turn.startedAt ?? turn.at ?? Date.now());
+  const next = { ...baseline(task.now), edited: false, ranBash: false, noRemoteSaid: turn.noRemoteSaid, startedAt: Date.now() };
+  saveTurn(session, next);
+  if (turn.fixing || task.unknownStart) return;
+  if (task.paths.length === 0) {
+    if (turn.edited && await hasRemote(repo)) await say({ systemMessage: NOTHING_SAID });
+    return;
+  }
+  const scope = task.committed ? "all" : "uncommitted";
+  const what = task.committed ? "this task's changes and commits" : "this task's changes";
   let result;
   try {
-    result = await runReview({ dir: cwd, scope, maxWaitMs: WAIT_MS });
+    result = await Promise.race([
+      runReview({ dir: cwd, scope, maxWaitMs: WAIT_MS, only: task.paths }),
+      sleep2(Math.max(0, DEADLINE_MS - (Date.now() - STARTED))).then(() => LATE)
+    ]);
   } catch (err) {
     const msg = String(err?.message ?? err);
-    if (msg.startsWith(NOTHING) || msg === "No uncommitted changes") return;
+    if (msg.startsWith(NOTHING) || msg === "No uncommitted changes") {
+      const notes = msg.startsWith(`${NOTHING}.`) ? msg.slice(NOTHING.length + 1) : "";
+      await say({ systemMessage: NOTHING_SAID + notes });
+      return;
+    }
+    if (msg.startsWith(NO_REMOTE)) {
+      if (turn.noRemoteSaid) return;
+      saveTurn(session, { ...next, noRemoteSaid: true });
+    }
     await say({ systemMessage: `Codzee review on finish skipped: ${msg}` });
     return;
   }
+  if (result === LATE) {
+    await say({ systemMessage: `Codzee is still reviewing ${what}. Run $codzee:show in a minute to see the findings.` });
+    return;
+  }
   const { review, usageText, cached } = result;
-  if (cached) return;
   const left = usageText ? `
 ${usageText}.` : "";
-  const what = committedDuringTask ? "this task's changes and commits" : "this task's changes";
+  if (cached) {
+    await say({ systemMessage: `Codzee already reviewed these exact changes. Run $codzee:show to see the findings.${left}` });
+    return;
+  }
   if (review.status === "running") {
     await say({
-      systemMessage: `Codzee is still reviewing ${what} (review ${review.id}). Run $codzee:fix ${review.id} in a minute to see the findings.${left}`
+      systemMessage: `Codzee is still reviewing ${what}. Run $codzee:show in a minute to see the findings.${left}`
     });
     return;
   }
@@ -759,21 +1190,9 @@ ${usageText}.` : "";
     await say({ systemMessage: `Codzee review failed: ${review.message ?? "unknown error"}. A failed review is not counted.${left}` });
     return;
   }
-  const findings = sortFindings(review.findings);
-  const c = countBySeverity(findings);
-  if (findings.length === 0) {
-    await say({ systemMessage: `Codzee reviewed ${what}: no issues found.${left}` });
-    return;
-  }
-  const listed = findings.slice(0, MAX_LISTED).map(findingLine).join("\n");
-  const more = findings.length > MAX_LISTED ? `
-\u2026and ${findings.length - MAX_LISTED} more.` : "";
-  const fixHint = c.critical + c.major > 0 ? `Run $codzee:fix ${review.id} to fix the critical and major ones.` : `Run $codzee:fix ${review.id} minor to fix them.`;
-  await say({
-    systemMessage: `Codzee reviewed ${what} (review ${review.id}): ${c.critical} critical, ${c.major} major, ${c.minor} minor
-${listed}${more}
-${fixHint}${left}`
-  });
+  const lines = await taskLines(cwd, task, (review.findings ?? []).map((f) => f.file)).catch(() => ({}));
+  const { kept, outside } = onChangedLines(review.findings, lines);
+  await say({ systemMessage: finishMessage({ ...review, findings: kept }, what, usageText, { outside }) });
 }
 main().catch(() => {
 }).finally(() => process.exit(0));
