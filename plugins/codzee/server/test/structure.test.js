@@ -101,6 +101,8 @@ test("fix: when every finding is below the level, they are listed and the user i
   assert.match(skill, /no severity was given[^]*only minor findings/i);
   assert.match(skill, /list (them|each)[^]*`file:line`/i);
   assert.match(skill, /Fix these too\?/);
+  assert.match(skill, /`\$codzee:fix minor` fixes them and uses no review/);
+  assert.match(skill, /is not reviewed: don't write that Codzee is\s+reviewing these changes, unless you were told in this task/);
   assert.match(skill, /wait for (the|their) answer/i);
 });
 

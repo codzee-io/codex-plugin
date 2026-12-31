@@ -14,8 +14,11 @@ lowest to fix (default: `major`, which means critical and major). A word that is
 2. If no severity was given and the review has only minor findings, don't stop there:
    - Say that there are no critical or major findings, and how many minor ones there are. Don't say the code is fine.
    - List each one: `file:line`, the category and what is wrong, in one line. Put security ones first.
-   - Ask "Fix these too?" and wait for the answer. Change nothing before it. On a yes, go on with severity `minor`,
-     or with only the ones the user picks. On a no, stop.
+   - Ask "Fix these too?" and say that `$codzee:fix minor` fixes them and uses no review, while an answer in
+     other words is a new task that review on finish (if it is on) reviews. Wait for the answer and
+     change nothing before it.
+     If the user answers in other words anyway, go on with severity `minor`, or with only the ones the user picks.
+     On a no, stop.
    If the review has no findings at all, say so and stop.
 3. For each finding at or above that severity:
    - Read the code at `file`, lines `startLine` (or `line`) to `line`.
@@ -36,7 +39,8 @@ lowest to fix (default: `major`, which means critical and major). A word that is
    none, say so.
 6. Report what you fixed, what you skipped and why, what your own check corrected, the test result, and what is still
    open. If minor findings are left, say how many and that `$codzee:fix minor` fixes them.
-7. Do not start a new review to check the fixes. End with one of these:
+7. Do not start a new review to check the fixes. A `$codzee:fix` task is not reviewed: don't write that Codzee is
+   reviewing these changes, unless you were told in this task to end your answer with that line. End with one of these:
    - If the review had critical or major findings: a new `$codzee:review` is worth it to check those fixes
      (it uses 1 editor review).
    - If it had only minor findings: "Only minor problems were found, so you don't need another review. A new one
