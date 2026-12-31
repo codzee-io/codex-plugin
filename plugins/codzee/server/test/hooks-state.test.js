@@ -28,8 +28,15 @@ test("from not approved, to approved, to working; never asked again once they ru
   config(`model = "x"\r\n\r\n${["user_prompt_submit", "post_tool_use", "stop"].map(trusted).join("\n").replace(/\n/g, "\r\n")}`);
   assert.equal(hooksState(), "approved");
   markHooksRan("prompt", VERSION);
+  assert.equal(hooksState(), "approved"); // the end-of-task hook hasn't run yet
+  markHooksRan("stop", VERSION);
   assert.equal(hooksState(), "working");
   assert.equal(HOOKS_NEXT_STEP.working, undefined);
+  // Trust taken back, or turned off: asked again, though the hooks ran before.
+  config("");
+  assert.equal(hooksState(), "not_approved");
+  config(["user_prompt_submit", "post_tool_use", "stop"].map(trusted).join("\n").replace('stop:0:0"]\n', 'stop:0:0"]\nenabled = false\n'));
+  assert.equal(hooksState(), "not_approved");
 });
 
 test("hooks seen in an older version don't count: an update can need a new approval", () => {

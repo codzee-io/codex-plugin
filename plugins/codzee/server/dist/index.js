@@ -36867,7 +36867,7 @@ var NOTHING_COMMITTED = "No commits on this branch yet";
 var SCOPES = ["all", "committed", "uncommitted"];
 var ChangeError = class extends Error {
 };
-var PRE = ["-c", "core.quotepath=off", "-c", "color.ui=false", "-c", "core.fsmonitor=false", "--no-pager"];
+var PRE = ["-c", "core.quotepath=off", "-c", "color.ui=false", "-c", "core.fsmonitor=false", "--no-pager", "--literal-pathspecs"];
 var DIFF = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/"];
 function rawGit(args, cwd) {
   return new Promise((resolve, reject) => {
@@ -36942,7 +36942,7 @@ async function mergeBase(repo) {
   const shallow = await git(repo, ["rev-parse", "--is-shallow-repository"]);
   throw new ChangeError(text(shallow).trim() === "true" ? SHALLOW : NO_DEFAULT_BRANCH);
 }
-var SECRET_EXT = /\.(?:pem|key|p12|pfx|jks|keystore|ppk|tfvars|tfvars\.json|tfstate|kdbx|asc|gpg)$/;
+var SECRET_EXT = /\.(?:pem|key|p8|p12|pfx|jks|keystore|ppk|tfvars|tfvars\.json|tfstate|kdbx|asc|gpg)$/;
 var SECRET_NAMES = /* @__PURE__ */ new Set([
   "id_rsa",
   "id_dsa",
@@ -36960,22 +36960,26 @@ var SECRET_NAMES = /* @__PURE__ */ new Set([
   ".dockercfg",
   "kubeconfig",
   "credentials",
-  "credential"
+  "credential",
+  "accesskeys.csv",
+  "credentials.csv"
 ]);
-var SECRET_PATH = /(?:^|\/)\.docker\/config\.json$|(?:^|\/)\.kube\/config$|(?:^|\/)\.aws\/(?:credentials|config)$|(?:^|\/)\.ssh\/[^/]+$/;
+var SECRET_PREFIX = /^(?:kubeconfig|\.envrc)(?:[._-].*)?$|^[^/]*firebase-adminsdk[^/]*\.json$/;
+var SECRET_PATH = /(?:^|\/)\.docker\/config\.json$|(?:^|\/)\.kube\/config$|(?:^|\/)\.aws\/(?:credentials|config)$|(?:^|\/)\.ssh\/(?!known_hosts$|[^/]+\.pub$|config$)[^/]+$/;
 var CODE = /\.(?:[cm]?[jt]sx?|py|rb|go|java|kts?|rs|php|cs|swift|scala|dart|vue|svelte|lua|sh)$/;
 var ENV_FILE = /^\.env(?:[-_.].*)?$|^\.?[^/]+\.env(?:\.[^./]+)?$/;
 var SECRET_FILE = /(?:^|[._-])(?:secrets?|credentials?)(?:[._-][^/]*)?\.(?:json|ya?ml|toml|ini|txt|xml|properties|conf|cfg)$/;
-var SERVICE_ACCOUNT = /(?:^|[._-])service[-_]?account(?:[-_](?:key|keys|creds?|credentials|[0-9a-f]{6,}))*\.json$/;
-var SAFE_COPY = /[._-](?:example|sample|template|dist|defaults?)(?:\.[^.]+)?$/;
+var SERVICE_ACCOUNT = /(?:^|[._-])service[-_]?account(?:[-_]?(?:key|keys|creds?|credentials)|[-_][0-9a-f]{6,})*\.json$/;
+var SAFE_COPY = /[._-](?:example|sample|template|dist|defaults?|schema)(?:\.[^.]+)?$/;
+var SAFE_ENV = /[._-](?:example|sample|template|dist|defaults?)$|^(?:example|sample|template)[._-]/;
 var BACKUP = /(?:\.(?:bak|backup|old|orig|save|swp)|~)+$/;
 function isSecretPath(p) {
   const full = p.toLowerCase();
   if (SECRET_PATH.test(full)) return true;
   const name = (full.split("/").pop() ?? "").replace(BACKUP, "");
-  if (SECRET_NAMES.has(name) || SECRET_EXT.test(name)) return true;
+  if (SECRET_NAMES.has(name) || SECRET_EXT.test(name) || SECRET_PREFIX.test(name)) return true;
   const sharedCopy = SAFE_COPY.test(name);
-  if (ENV_FILE.test(name) && !CODE.test(name)) return !sharedCopy;
+  if (ENV_FILE.test(name) && (name.startsWith(".env") || !CODE.test(name))) return !SAFE_ENV.test(name);
   if (SECRET_FILE.test(name) || SERVICE_ACCOUNT.test(name)) return !sharedCopy;
   return false;
 }
@@ -37061,7 +37065,7 @@ new file mode 100644
   const endsWithNewline = content.endsWith("\n");
   const lines = (endsWithNewline ? content.slice(0, -1) : content).split("\n");
   out += `--- /dev/null
-+++ b/${p}
++++ b/${p}${p.includes(" ") ? "	" : ""}
 @@ -0,0 +1${lines.length === 1 ? "" : `,${lines.length}`} @@
 `;
   out += lines.map((l) => `+${l}
@@ -37214,7 +37218,7 @@ async function collectChanges(dir, scope, { only } = {}) {
     throw tooLargeDiff();
   }
   const leftOutLarge = [...large].sort();
-  if (diff.trim() === "") {
+  if (!/^@@ /m.test(diff)) {
     const notes = [
       leftOut.length > 0 ? ` Files that look like they hold secrets are never sent: ${leftOut.join(", ")}.` : "",
       leftOutLarge.length > 0 ? ` Files too large to review are left out: ${leftOutLarge.join(", ")}.` : ""
@@ -37356,19 +37360,21 @@ function trusts(config2, key2) {
   const header = `[hooks.state."${key2}"]`;
   const at = lines.findIndex((l) => l.trim() === header);
   if (at < 0) return false;
+  let trusted = false;
   for (const line of lines.slice(at + 1)) {
     const l = line.trim();
     if (l.startsWith("[")) break;
-    if (/^trusted_hash\s*=\s*"[^"]+"/.test(l)) return true;
+    if (/^enabled\s*=\s*false\b/.test(l)) return false;
+    if (/^trusted_hash\s*=\s*"[^"]+"/.test(l)) trusted = true;
   }
-  return false;
+  return trusted;
 }
 function hooksState() {
-  const seen = getHooksSeen();
-  if (seen?.version === VERSION && seen.events?.prompt) return "working";
   const config2 = codexConfig();
-  if (config2 === null) return "unknown";
-  return EVENTS.every((e) => trusts(config2, KEY(e))) ? "approved" : "not_approved";
+  if (config2 !== null && !EVENTS.every((e) => trusts(config2, KEY(e)))) return "not_approved";
+  const seen = getHooksSeen();
+  if (seen?.version === VERSION && seen.events?.prompt && seen.events?.stop) return "working";
+  return config2 === null ? "unknown" : "approved";
 }
 var HOOKS_NEXT_STEP = {
   working: void 0,

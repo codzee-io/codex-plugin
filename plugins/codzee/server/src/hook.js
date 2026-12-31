@@ -58,6 +58,8 @@ async function main() {
   const session = input.session_id;
 
   if (event === "prompt") {
+    const running = getTurn(session);
+    if (running && running.root === repo.root && running.files && (running.edited || running.ranBash)) return;
     saveTurn(session, { ...baseline(await snapshot(cwd)), edited: false, ranBash: false, startedAt: Date.now() });
     return; // stdout must stay empty: it would be added to Codex's context
   }

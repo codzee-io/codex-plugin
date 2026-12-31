@@ -66,12 +66,15 @@ test("files named like secrets are left out; shared copies and code are not", ()
     "service-account.json", "gcp-service-account-key.json", "terraform.tfvars", "prod.tfvars.json", "terraform.tfstate",
     ".pgpass", ".s3cfg", ".env-production", ".env_local", ".prod.env", "client_secret.json", "client_secret_123.apps.json",
     "aws-credentials.json", "app-secrets.yaml", ".secrets.yml", "credentials.json.bak", "id_rsa.bak", "foo.tfstate.backup",
-    "server.example.key", "my-key.sample.pem", ".docker/config.json", "home/.kube/config",
+    "server.example.key", "my-key.sample.pem", ".docker/config.json", "home/.kube/config", "serviceAccountKey.json",
+    "firebase-adminsdk-ab12c-1234567890.json", "credentials.csv", "accessKeys.csv", ".env.sh", "key.p8", "kubeconfig.yaml",
+    ".envrc.local", "prod-dist.env", "db.default.env",
   ];
   const fine = [
     "app.js", ".env.example", ".env.sample", "dev.env.example", "secrets.example.json", "credentials.template.yml",
     "env.js", "src/env.ts", "environment.ts", ".environment", "secretary.js", "credentials_test.go", "README.md",
     "config.env.ts", "process.env.js", "service-account-form.json", "serviceAccountSchema.json", "docker/config.json",
+    "secrets.schema.json", "example.env", ".ssh/known_hosts", ".ssh/id_rsa.pub",
   ];
   for (const p of secret) assert.equal(isSecretPath(p), true, p);
   for (const p of fine) assert.equal(isSecretPath(p), false, p);

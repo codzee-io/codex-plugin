@@ -31,20 +31,23 @@ function trusts(config, key) {
   const header = `[hooks.state."${key}"]`;
   const at = lines.findIndex((l) => l.trim() === header);
   if (at < 0) return false;
+  let trusted = false;
   for (const line of lines.slice(at + 1)) {
     const l = line.trim();
     if (l.startsWith("[")) break;
-    if (/^trusted_hash\s*=\s*"[^"]+"/.test(l)) return true;
+    if (/^enabled\s*=\s*false\b/.test(l)) return false;
+    if (/^trusted_hash\s*=\s*"[^"]+"/.test(l)) trusted = true;
   }
-  return false;
+  return trusted;
 }
 
 export function hooksState() {
-  const seen = getHooksSeen();
-  if (seen?.version === VERSION && seen.events?.prompt) return "working";
   const config = codexConfig();
-  if (config === null) return "unknown";
-  return EVENTS.every((e) => trusts(config, KEY(e))) ? "approved" : "not_approved";
+  // Codex's own record wins: trust can be taken back, or asked again after an update.
+  if (config !== null && !EVENTS.every((e) => trusts(config, KEY(e)))) return "not_approved";
+  const seen = getHooksSeen();
+  if (seen?.version === VERSION && seen.events?.prompt && seen.events?.stop) return "working";
+  return config === null ? "unknown" : "approved";
 }
 
 export const HOOKS_NEXT_STEP = {

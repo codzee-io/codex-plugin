@@ -285,3 +285,64 @@ test("after an update, a task started by the older version only sets the startin
   await s.run("stop");
   assert.equal(s.codzee.started().length, 1);
 });
+
+test("a rebase by the task doesn't count the user's earlier commit, even when its patch changed", async (t) => {
+  const s = await setup(t);
+  write(s.root, "app.js", "one\ntwo\nthree\nfour\nfive\n");
+  git(s.root, "commit", "-q", "-am", "longer");
+  git(s.root, "update-ref", "refs/remotes/origin/main", "HEAD");
+  git(s.root, "switch", "-q", "-c", "mine");
+  write(s.root, "app.js", "one\ntwo\nthree\nfour\nFIVE by the user\n");
+  git(s.root, "commit", "-q", "-am", "user work");
+  backdate(s.root);
+  git(s.root, "switch", "-q", "feature");
+  write(s.root, "app.js", "one\ntwo\nTHREE upstream\nfour\nfive\n"); // two lines above the user's: inside its context
+  execFileSync("git", ["-c", "user.name=Mate", "-c", "user.email=mate@example.com", "commit", "-q", "-am", "theirs"], { cwd: s.root, stdio: "ignore" });
+  git(s.root, "update-ref", "refs/remotes/origin/main", "HEAD");
+  git(s.root, "switch", "-q", "mine");
+  await s.run("prompt");
+  git(s.root, "-c", "merge.conflictStyle=merge", "rebase", "-q", "feature");
+  await s.shell();
+  assert.equal((await s.run("stop")).out, "");
+  assert.equal(s.codzee.started().length, 0);
+});
+
+test("a merge the task commits after resolving a conflict is reviewed", async (t) => {
+  const s = await setup(t, { review: done([]) });
+  git(s.root, "switch", "-q", "-c", "side");
+  s.edit("side");
+  git(s.root, "commit", "-q", "-am", "side");
+  git(s.root, "switch", "-q", "feature");
+  s.edit("feature");
+  git(s.root, "commit", "-q", "-am", "feature");
+  backdate(s.root);
+  await s.run("prompt");
+  try {
+    git(s.root, "merge", "-q", "side");
+  } catch {}
+  s.edit("resolved by Codex");
+  git(s.root, "commit", "-q", "-am", "merge side");
+  await s.shell();
+  await s.run("stop");
+  assert.equal(s.codzee.started().length, 1);
+  assert.match(s.codzee.started()[0].body.diff, /resolved by Codex/);
+});
+
+test("an empty new file uses no review", async (t) => {
+  const s = await setup(t);
+  await s.run("prompt");
+  write(s.root, "empty.txt", "");
+  await s.patch();
+  assert.equal((await s.run("stop")).out, "");
+  assert.equal(s.codzee.started().length, 0);
+});
+
+test("a second prompt during a task keeps what the task did before it", async (t) => {
+  const s = await setup(t, { review: done([]) });
+  await s.run("prompt");
+  s.edit("two!");
+  await s.patch();
+  await s.run("prompt");
+  await s.run("stop");
+  assert.equal(s.codzee.started().length, 1);
+});

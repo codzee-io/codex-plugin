@@ -31,7 +31,7 @@ export const SCOPES = ["all", "committed", "uncommitted"];
 
 export class ChangeError extends Error {}
 
-const PRE = ["-c", "core.quotepath=off", "-c", "color.ui=false", "-c", "core.fsmonitor=false", "--no-pager"];
+const PRE = ["-c", "core.quotepath=off", "-c", "color.ui=false", "-c", "core.fsmonitor=false", "--no-pager", "--literal-pathspecs"];
 const DIFF = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/"];
 
 function rawGit(args, cwd) {
@@ -131,14 +131,16 @@ async function mergeBase(repo) {
 // Files that look like they hold secrets are never sent.
 // Found by name only: a password written inside a normal code file is sent with that file.
 // Keys and stores are secret whatever their name says (server.example.key too).
-const SECRET_EXT = /\.(?:pem|key|p12|pfx|jks|keystore|ppk|tfvars|tfvars\.json|tfstate|kdbx|asc|gpg)$/;
+const SECRET_EXT = /\.(?:pem|key|p8|p12|pfx|jks|keystore|ppk|tfvars|tfvars\.json|tfstate|kdbx|asc|gpg)$/;
 const SECRET_NAMES = new Set([
   "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".envrc", ".npmrc", ".pypirc", ".netrc",
   ".git-credentials", ".htpasswd", ".pgpass", ".s3cfg", ".boto", ".dockercfg", "kubeconfig",
-  "credentials", "credential",
+  "credentials", "credential", "accesskeys.csv", "credentials.csv",
 ]);
+// kubeconfig.yaml, .envrc.local, firebase-adminsdk-abc12-123.json
+const SECRET_PREFIX = /^(?:kubeconfig|\.envrc)(?:[._-].*)?$|^[^/]*firebase-adminsdk[^/]*\.json$/;
 // Files known by their folder: ~/.docker/config.json, ~/.kube/config, ~/.aws/credentials.
-const SECRET_PATH = /(?:^|\/)\.docker\/config\.json$|(?:^|\/)\.kube\/config$|(?:^|\/)\.aws\/(?:credentials|config)$|(?:^|\/)\.ssh\/[^/]+$/;
+const SECRET_PATH = /(?:^|\/)\.docker\/config\.json$|(?:^|\/)\.kube\/config$|(?:^|\/)\.aws\/(?:credentials|config)$|(?:^|\/)\.ssh\/(?!known_hosts$|[^/]+\.pub$|config$)[^/]+$/;
 // Code files are never env files, even when named like one: config.env.ts, process.env.js.
 const CODE = /\.(?:[cm]?[jt]sx?|py|rb|go|java|kts?|rs|php|cs|swift|scala|dart|vue|svelte|lua|sh)$/;
 // .env, .env.local, .env-production, .env_local, prod.env, .prod.env, prod.env.local
@@ -147,9 +149,11 @@ const ENV_FILE = /^\.env(?:[-_.].*)?$|^\.?[^/]+\.env(?:\.[^./]+)?$/;
 const SECRET_FILE =
   /(?:^|[._-])(?:secrets?|credentials?)(?:[._-][^/]*)?\.(?:json|ya?ml|toml|ini|txt|xml|properties|conf|cfg)$/;
 // service-account.json, gcp-service-account-key.json; not service-account-form.json
-const SERVICE_ACCOUNT = /(?:^|[._-])service[-_]?account(?:[-_](?:key|keys|creds?|credentials|[0-9a-f]{6,}))*\.json$/;
+const SERVICE_ACCOUNT = /(?:^|[._-])service[-_]?account(?:[-_]?(?:key|keys|creds?|credentials)|[-_][0-9a-f]{6,})*\.json$/;
 // Copies meant to be shared: .env.example, secrets.sample.json, credentials.template.yml
-const SAFE_COPY = /[._-](?:example|sample|template|dist|defaults?)(?:\.[^.]+)?$/;
+const SAFE_COPY = /[._-](?:example|sample|template|dist|defaults?|schema)(?:\.[^.]+)?$/;
+// For env files only the end counts (prod-dist.env is a real one), or a name that starts with example.
+const SAFE_ENV = /[._-](?:example|sample|template|dist|defaults?)$|^(?:example|sample|template)[._-]/;
 // Backups are as secret as the file: credentials.json.bak, id_rsa.old, foo.tfstate.backup
 const BACKUP = /(?:\.(?:bak|backup|old|orig|save|swp)|~)+$/;
 
@@ -157,9 +161,10 @@ export function isSecretPath(p) {
   const full = p.toLowerCase();
   if (SECRET_PATH.test(full)) return true;
   const name = (full.split("/").pop() ?? "").replace(BACKUP, "");
-  if (SECRET_NAMES.has(name) || SECRET_EXT.test(name)) return true;
+  if (SECRET_NAMES.has(name) || SECRET_EXT.test(name) || SECRET_PREFIX.test(name)) return true;
   const sharedCopy = SAFE_COPY.test(name);
-  if (ENV_FILE.test(name) && !CODE.test(name)) return !sharedCopy;
+  // .env.sh and .env.py are env files; config.env.ts is code.
+  if (ENV_FILE.test(name) && (name.startsWith(".env") || !CODE.test(name))) return !SAFE_ENV.test(name);
   if (SECRET_FILE.test(name) || SERVICE_ACCOUNT.test(name)) return !sharedCopy;
   return false;
 }
@@ -267,7 +272,7 @@ function newFileDiff(p, content) {
   if (content === "") return out;
   const endsWithNewline = content.endsWith("\n");
   const lines = (endsWithNewline ? content.slice(0, -1) : content).split("\n");
-  out += `--- /dev/null\n+++ b/${p}\n@@ -0,0 +1${lines.length === 1 ? "" : `,${lines.length}`} @@\n`;
+  out += `--- /dev/null\n+++ b/${p}${p.includes(" ") ? "\t" : ""}\n@@ -0,0 +1${lines.length === 1 ? "" : `,${lines.length}`} @@\n`;
   out += lines.map((l) => `+${l}\n`).join("");
   if (!endsWithNewline) out += "\\ No newline at end of file\n";
   return out;
@@ -449,8 +454,9 @@ export async function collectChanges(dir, scope, { only } = {}) {
   }
 
   const leftOutLarge = [...large].sort();
-  // Without a diff there is nothing to review: file contents alone are only context.
-  if (diff.trim() === "") {
+  // Without a changed line there is nothing to review: file contents alone are only context,
+  // and an empty new file or a mode change has no lines.
+  if (!/^@@ /m.test(diff)) {
     const notes = [
       leftOut.length > 0 ? ` Files that look like they hold secrets are never sent: ${leftOut.join(", ")}.` : "",
       leftOutLarge.length > 0 ? ` Files too large to review are left out: ${leftOutLarge.join(", ")}.` : "",
@@ -541,7 +547,9 @@ export async function snapshot(dir) {
 // (a pull or a rebase onto fetched work) counts only if this computer's git identity made it,
 // so Codex committing and pushing still counts. A branch switch, pull, reset or a rebase of
 // earlier commits brings none; an amended or newly made commit counts.
-const CLOCK_SLACK_S = 120;
+// Both times come from this computer's clock, so a few seconds are enough. More would count a
+// commit the user made just before the task, brought in by a branch switch or merge.
+const CLOCK_SLACK_S = 5;
 
 async function taskCommits(repo, oldHead, newHead, startedAt) {
   if (!oldHead || !newHead || oldHead === newHead) return [];
@@ -550,10 +558,27 @@ async function taskCommits(repo, oldHead, newHead, startedAt) {
   const log = await git(repo, ["log", "--format=%H %ct %ce", "--cherry-pick", "--right-only", "--no-merges", `${oldHead}...${newHead}`]);
   if (log.code !== 0) return [];
   const since = Math.floor(startedAt / 1000) - CLOCK_SLACK_S;
-  const recent = text(log)
-    .split("\n")
-    .map((l) => l.trim().split(" "))
-    .filter(([sha, t]) => sha && Number(t) >= since);
+  // A rebased copy keeps its author, author date and message, and its changed lines, even
+  // when --cherry-pick misses it (upstream edited lines in its context): an earlier commit,
+  // not the task's. An amend keeps the same author, date and message but changes the lines.
+  const sides = async (side) => {
+    const r = await git(repo, ["log", "--format=%H %an%x1f%ae%x1f%at%x1f%s", side, `${oldHead}...${newHead}`]);
+    return (r.code === 0 ? text(r).split("\n").filter(Boolean) : []).map((l) => [l.slice(0, l.indexOf(" ")), l.slice(l.indexOf(" ") + 1)]);
+  };
+  const earlier = new Map();
+  for (const [sha, key] of await sides("--left-only")) earlier.set(key, [...(earlier.get(key) ?? []), sha]);
+  const keyOf = new Map(await sides("--right-only"));
+  const rebasedCopy = async (sha) => {
+    const twins = earlier.get(keyOf.get(sha));
+    if (!twins) return false;
+    const mine = await changedLines(repo, sha);
+    for (const twin of twins) if ((await changedLines(repo, twin)) === mine) return true;
+    return false;
+  };
+  const recent = [];
+  for (const [sha, t, ce] of text(log).split("\n").map((l) => l.trim().split(" "))) {
+    if (sha && Number(t) >= since && !(await rebasedCopy(sha))) recent.push([sha, t, ce]);
+  }
   if (recent.length === 0) return [];
   const local = await git(repo, ["rev-list", newHead, "--not", oldHead, "--remotes"]);
   const notOnRemote = new Set(local.code === 0 ? text(local).split("\n").map((l) => l.trim()).filter(Boolean) : []);
@@ -561,6 +586,30 @@ async function taskCommits(repo, oldHead, newHead, startedAt) {
   const myEmail = ident.code === 0 ? (/<([^>]*)>/.exec(text(ident))?.[1] ?? "").toLowerCase() : "";
   return recent
     .filter(([sha, , ce]) => notOnRemote.has(sha) || (myEmail && (ce ?? "").toLowerCase() === myEmail))
+    .map(([sha]) => sha);
+}
+
+// A commit's changed lines without line numbers or context: equal for a commit and its rebased copy.
+async function changedLines(repo, sha) {
+  const r = await git(repo, ["show", "-U0", "--format=", "--no-color", "--no-ext-diff", "--no-renames", sha]);
+  if (r.code !== 0) return `?${sha}`;
+  return hashOf(
+    text(r)
+      .split("\n")
+      .filter((l) => !l.startsWith("@@") && !l.startsWith("index "))
+      .join("\n")
+  );
+}
+
+async function taskMerges(repo, oldHead, newHead, startedAt) {
+  if (!oldHead || !newHead || oldHead === newHead) return [];
+  const r = await git(repo, ["log", "--format=%H %ct", "--merges", newHead, "--not", oldHead, "--remotes"]);
+  if (r.code !== 0) return [];
+  const since = Math.floor(startedAt / 1000) - CLOCK_SLACK_S;
+  return text(r)
+    .split("\n")
+    .map((l) => l.trim().split(" "))
+    .filter(([sha, t]) => sha && Number(t) >= since)
     .map(([sha]) => sha);
 }
 
@@ -590,5 +639,11 @@ export async function changedByTask(dir, before, startedAt) {
     const r = await git(repo, ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", "--no-renames", sha]);
     if (r.code === 0) for (const p of text(r).split("\0").filter(Boolean)) paths.add(p);
   }
-  return { paths: [...paths].sort(), committed: commits.length > 0, now };
+  // A merge the task committed: the files where it resolved a conflict, or changed the result.
+  const merges = await taskMerges(repo, before.head, now.head, startedAt);
+  for (const sha of merges) {
+    const r = await git(repo, ["diff-tree", "--cc", "--no-commit-id", "--name-only", "-z", sha]);
+    if (r.code === 0) for (const p of text(r).split("\0").filter(Boolean)) paths.add(p);
+  }
+  return { paths: [...paths].sort(), committed: commits.length + merges.length > 0, now };
 }
