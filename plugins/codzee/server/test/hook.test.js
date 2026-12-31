@@ -109,6 +109,16 @@ test("a $codzee:fix task uses no review, and Codex isn't asked to announce one",
   assert.deepEqual(s.codzee.started()[0].body.files.map((x) => x.path), ["other.js"]);
 });
 
+test("a $codzee:fix chip from the ChatGPT app counts as a fix too", async (t) => {
+  const s = await setup(t);
+  const chip = "[$codzee:fix](<C:\\Users\\me\\.codex\\plugins\\codzee\\skills\\fix\\SKILL.md>) minor";
+  assert.equal((await s.run("prompt", { prompt: chip })).out, "");
+  s.edit("fixed");
+  await s.patch();
+  assert.equal((await s.run("stop")).out, "");
+  assert.equal(s.codzee.started().length, 0);
+});
+
 test("a stop another hook blocked is still reviewed: the task may have changed more", async (t) => {
   const s = await setup(t);
   await s.prompt();
