@@ -966,7 +966,7 @@ function countWords(c) {
   const n = c.critical + c.major + c.minor;
   return `${parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0]} problem${n === 1 ? "" : "s"}`;
 }
-var SLACK = 3;
+var SLACK = 1;
 function onChangedLines(findings, changed) {
   const kept = [];
   let outside = 0;

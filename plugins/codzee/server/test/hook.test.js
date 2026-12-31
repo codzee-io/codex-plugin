@@ -164,7 +164,7 @@ const lines30 = (changes = {}) => Array.from({ length: 30 }, (_, i) => changes[i
 const at = (line, body) => ({ ...FINDING, line, body });
 
 test("only findings on lines the task changed are shown; $codzee:show keeps them all", async (t) => {
-  const s = await setup(t, { review: done([at(3, "**Earlier work.** x"), at(20, "**This task.** y"), at(27, "**Near it.** z")]) });
+  const s = await setup(t, { review: done([at(3, "**Earlier work.** x"), at(20, "**This task.** y"), at(25, "**Near it.** z"), at(27, "**Three away.** w")]) });
   // An earlier task (or the user) changed line 3 and left it uncommitted.
   write(s.root, "app.js", lines30({ 3: "earlier" }));
   await s.prompt();
@@ -173,13 +173,14 @@ test("only findings on lines the task changed are shown; $codzee:show keeps them
   const m = (await s.run("stop")).message;
   assert.match(m, /^Codzee found 2 major problems in this task's changes\./);
   assert.match(m, /app\.js:20  This task/);
-  assert.match(m, /app\.js:27  Near it/); // within 3 lines of a change
+  assert.match(m, /app\.js:25  Near it/); // the line after a change
+  assert.doesNotMatch(m, /Three away/); // 3 lines from one: like an old function near a changed export line
   assert.doesNotMatch(m, /Earlier work/);
-  assert.match(m, /1 more finding is on lines this task didn't change: \$codzee:show lists every finding\./);
+  assert.match(m, /2 more findings are on lines this task didn't change: \$codzee:show lists every finding\./);
   // The whole file is still what was reviewed, and the saved review has every finding.
   assert.match(s.codzee.started()[0].body.diff, /\+earlier/);
   const saved = JSON.parse(filesIn(s.home).find((t) => t.includes('"rev1"') && t.includes("Earlier work")) ?? "null");
-  assert.equal(saved?.findings.length, 3);
+  assert.equal(saved?.findings.length, 4);
 });
 
 test("a task that only commits the user's earlier work shows its findings", async (t) => {

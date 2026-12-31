@@ -160,10 +160,10 @@ function countWords(c) {
 /**
  * Splits findings into those on lines the task changed and the rest. `changed` maps a file to
  * its changed line ranges, or to null when the whole file counts. A finding without a line, or
- * in a file the map doesn't name, is kept. A few lines of slack: a finding is often reported on
+ * in a file the map doesn't name, is kept. One line of slack: a finding is often reported on
  * the line just before or after the change that causes it.
  */
-const SLACK = 3;
+const SLACK = 1;
 export function onChangedLines(findings, changed) {
   const kept = [];
   let outside = 0;

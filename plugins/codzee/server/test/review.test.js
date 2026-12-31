@@ -36,13 +36,13 @@ test("only minor findings point at $codzee:fix minor", () => {
   assert.match(m, /\$codzee:fix minor to fix them$/);
 });
 
-test("findings are kept on changed lines, a few lines around them, or when lines are unknown", () => {
+test("findings are kept on changed lines, the line next to them, or when lines are unknown", () => {
   const F = (file, line, startLine = null) => ({ file, line, startLine });
   const { kept, outside } = onChangedLines(
-    [F("a.js", 10), F("a.js", 14), F("a.js", 15), F("a.js", 2, 1), F("a.js", 30, 5), F("b.js", 99), F("c.js", 1), { file: "a.js", line: null }],
+    [F("a.js", 10), F("a.js", 12), F("a.js", 14), F("a.js", 2, 1), F("a.js", 30, 5), F("b.js", 99), F("c.js", 1), { file: "a.js", line: null }],
     { "a.js": [[10, 11]], "b.js": null }
   );
-  // 10 and 14 (3 below 11) and 5..30 (spans the change) are kept; 15 and 1..2 are not.
-  assert.deepEqual(kept.map((f) => `${f.file}:${f.line}`), ["a.js:10", "a.js:14", "a.js:30", "b.js:99", "c.js:1", "a.js:null"]);
+  // 10, 12 (1 below 11) and 5..30 (spans the change) are kept; 14 (3 below) and 1..2 are not.
+  assert.deepEqual(kept.map((f) => `${f.file}:${f.line}`), ["a.js:10", "a.js:12", "a.js:30", "b.js:99", "c.js:1", "a.js:null"]);
   assert.equal(outside, 2);
 });
