@@ -31,15 +31,25 @@ test("each scope covers its own changes", async (t) => {
 test("secrets, binaries and symlinks are never sent, tracked or not", async (t) => {
   const root = makeRepo(t);
   startBranch(root);
+  // Windows creates symlinks only in Developer Mode or as an administrator: without that, the
+  // symlink part is left out here (Linux and macOS check it) and the rest is still checked.
+  const link = (target, at) => {
+    try {
+      fs.symlinkSync(target, path.join(root, at));
+    } catch (err) {
+      if (err.code !== "EPERM") throw err;
+      t.diagnostic("symlinks not checked: this system doesn't allow creating them");
+    }
+  };
   write(root, "config/.env.local", `KEY=${SECRET}\n`);
   write(root, "logo.bin", Buffer.from([1, 0, 2, 0]));
-  fs.symlinkSync("app.js", path.join(root, "link.js"));
+  link("app.js", "link.js");
   git(root, "add", "-A", "-f");
   git(root, "commit", "-q", "-m", "second");
   write(root, ".env", `KEY=${SECRET}\n`);
   write(root, ".env.example", "KEY=\n");
   write(root, "new.bin", Buffer.from([1, 0, 2, 0]));
-  fs.symlinkSync(".env", path.join(root, "innocent.txt"));
+  link(".env", "innocent.txt");
   const r = await collectChanges(root, "all");
   assert.deepEqual(sent(r), [".env.example"]);
   assert.deepEqual(r.leftOut, [".env", "config/.env.local"]);

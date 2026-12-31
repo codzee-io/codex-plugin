@@ -36869,9 +36869,9 @@ var ChangeError = class extends Error {
 };
 var PRE = ["-c", "core.quotepath=off", "-c", "color.ui=false", "-c", "core.fsmonitor=false", "--no-pager", "--literal-pathspecs"];
 var DIFF = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/"];
-function rawGit(args, cwd) {
+function rawGit(args, cwd, input2) {
   return new Promise((resolve, reject) => {
-    execFile(
+    const child = execFile(
       "git",
       [...PRE, ...args],
       { cwd, encoding: "buffer", maxBuffer: 32 * 1024 * 1024, windowsHide: true },
@@ -36885,9 +36885,14 @@ function rawGit(args, cwd) {
         });
       }
     );
+    if (input2 !== void 0) {
+      child.stdin.on("error", () => {
+      });
+      child.stdin.end(input2);
+    }
   });
 }
-var git = (repo, args) => rawGit(args, repo.root);
+var git = (repo, args, input2) => rawGit(args, repo.root, input2);
 var text = (r) => r.stdout.toString("utf8");
 function checkFolder(dir) {
   let ok = false;

@@ -62,9 +62,10 @@ Both can be set for one repository or `everywhere` (a repository's own setting w
   review itself, once per task, after the changes are done.
 - **Review on finish** (`$codzee:settings review-on-finish on`): when a task in which Codex changed code finishes, Codzee
   reviews the files that task changed **once**, including any commits Codex made, and shows a short list: one line per
-  finding. Codex ends its answer with a line saying the review is running, since the findings arrive about
+  finding on the lines the task changed (findings elsewhere in those files are counted, and `$codzee:show` lists them
+  all). Codex ends its answer with a line saying the review is running, since the findings arrive about
   a minute after it answers. `$codzee:show` shows the full details, and `$codzee:fix` fixes them; neither uses
-  a review. Never after each edit, never for changes you made before the task, never for a branch switch or pull,
+  a review. Never after each edit, never for changes you made before the task (unless Codex commits them), never for a branch switch or pull,
   never for the fixes `$codzee:fix` makes, never twice for the same changes.
 
 Settings made for a repository also apply in its git worktrees, where the ChatGPT desktop app runs tasks.
@@ -78,7 +79,7 @@ Review on finish needs three hooks, and Codex skips a plugin's hooks until you a
 
 Approving them in either one is enough: the CLI and the app use the same settings.
 
-Then start a new chat: a chat that was already open doesn't run them. `$codzee:settings` checks whether the hooks are
+Then start a new chat: a chat that was already open doesn't run them. `$codzee:settings` checks whether the hooks
 have run in this version, and asks until they have. Codex asks to trust them again after every plugin update, and runs
 none of them until then. The hooks do nothing while review on finish is off, and the rest of the
 plugin works without them.
@@ -99,6 +100,10 @@ in the result.
 The plugin doesn't look at your ChatGPT account or how Codex is signed in.
 
 ### On your computer
+
+For review on finish, the plugin also stores a copy of each file that differs from HEAD when a task starts or ends (your own uncommitted files too) in the repository's own git object
+store (as `git stash` does; not for secret-looking files, files over 5 MB, or past 200 files or 20 MB per task), so it
+can tell which lines the task changed. Nothing from it is sent.
 
 The Codzee sign-in token, settings and last reviews are in `~/.codzee/codex`, readable only by you, apart from the Codzee
 plugin for Claude Code. The token is never shown to Codex. You can see and revoke each signed-in editor in Codzee under

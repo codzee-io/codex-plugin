@@ -153,9 +153,9 @@ var ChangeError = class extends Error {
 };
 var PRE = ["-c", "core.quotepath=off", "-c", "color.ui=false", "-c", "core.fsmonitor=false", "--no-pager", "--literal-pathspecs"];
 var DIFF = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/"];
-function rawGit(args, cwd) {
+function rawGit(args, cwd, input) {
   return new Promise((resolve, reject) => {
-    execFile(
+    const child = execFile(
       "git",
       [...PRE, ...args],
       { cwd, encoding: "buffer", maxBuffer: 32 * 1024 * 1024, windowsHide: true },
@@ -169,9 +169,14 @@ function rawGit(args, cwd) {
         });
       }
     );
+    if (input !== void 0) {
+      child.stdin.on("error", () => {
+      });
+      child.stdin.end(input);
+    }
   });
 }
-var git = (repo, args) => rawGit(args, repo.root);
+var git = (repo, args, input) => rawGit(args, repo.root, input);
 var text = (r) => r.stdout.toString("utf8");
 function checkFolder(dir) {
   let ok = false;
@@ -181,6 +186,7 @@ function checkFolder(dir) {
   }
   if (!ok) throw new ChangeError(noFolder(dir));
 }
+var hasRemote = async (repo) => (await remotes(repo)).length > 0;
 async function openRepo(dir) {
   checkFolder(dir);
   const r = await rawGit(["rev-parse", "--show-toplevel"], dir);
@@ -541,6 +547,15 @@ async function workingStates(repo, paths) {
     }
   }
   const hash = async (list, flags) => {
+    const plain = list.filter((p) => !p.includes("\n"));
+    if (plain.length > 1) {
+      const r = await git(repo, ["hash-object", ...flags, "--stdin-paths"], plain.join("\n") + "\n");
+      const ids = r.code === 0 ? text(r).split("\n").map((l) => l.trim()).filter(Boolean) : [];
+      if (ids.length === plain.length) {
+        plain.forEach((p, k) => out[p] = ids[k]);
+        list = list.filter((p) => p.includes("\n"));
+      }
+    }
     for (let i = 0; i < list.length; i += 100) {
       const group = list.slice(i, i + 100);
       const r = await git(repo, ["hash-object", ...flags, "--", ...group]);
@@ -636,6 +651,23 @@ async function changedLines(repo, sha) {
     text(r).split("\n").filter((l) => !l.startsWith("@@") && !l.startsWith("index ")).join("\n")
   );
 }
+async function replaced(repo, old, commits) {
+  const parents = async (sha) => {
+    const r2 = await git(repo, ["rev-parse", `${sha}^@`]);
+    return r2.code === 0 ? text(r2).trim() : null;
+  };
+  const was = await parents(old);
+  if (was === null) return false;
+  let same = false;
+  for (const sha of commits) if (await parents(sha) === was) same = true;
+  if (!same) return false;
+  const r = await git(repo, ["for-each-ref", "--contains", old, "--format=%(refname)", "refs/heads"]);
+  return r.code === 0 && text(r).trim() === "";
+}
+async function commitPaths(repo, sha) {
+  const r = await git(repo, ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", "--no-renames", sha]);
+  return new Set(r.code === 0 ? text(r).split("\0").filter(Boolean) : []);
+}
 async function taskMerges(repo, oldHead, newHead, startedAt) {
   if (!oldHead || !newHead || oldHead === newHead) return [];
   const r = await git(repo, ["log", "--format=%H %ct", "--merges", newHead, "--not", oldHead, "--remotes"]);
@@ -668,6 +700,17 @@ async function changedByTask(dir, before, startedAt) {
   for (const sha of merges) {
     const r = await git(repo, ["diff-tree", "--cc", "--no-commit-id", "--name-only", "-z", sha]);
     if (r.code === 0) for (const p of text(r).split("\0").filter(Boolean)) paths.add(p);
+  }
+  const others = [...paths].filter((p) => !(p in states));
+  const amended = others.length > 0 && before.head && await replaced(repo, before.head, commits);
+  const own = amended ? await commitPaths(repo, before.head) : /* @__PURE__ */ new Set();
+  if (others.length > 0) {
+    const a = await commitStates(repo, before.head, others);
+    const b = await commitStates(repo, now.head, others);
+    for (const p of others) {
+      states[p] = [a[p], b[p]];
+      if (own.has(p) && a[p] === b[p]) paths.delete(p);
+    }
   }
   const ends = Object.fromEntries([...paths].map((p) => [p, states[p] ?? null]));
   return { paths: [...paths].sort(), committed: commits.length + merges.length > 0, now, ends, from: before.head };
@@ -1018,12 +1061,16 @@ function finishMessage(review, what, usageText, { outside = 0 } = {}) {
 
 // src/hook-text.js
 var COMING_LINE = "Codzee is reviewing these changes now. The findings appear below in about a minute.";
-var COMING = `Codzee review on finish is on for this repository. If you create, change or delete any file in this task, end your final answer with this line, as it is: "${COMING_LINE}" If you change no file, don't write it.`;
+var COMING = `Codzee review on finish is on for this repository. If you create, change or delete any file of this repository in this task, end your final answer with this line, as it is: "${COMING_LINE}" If you change no file, don't write it.`;
 
 // src/hook.js
 var WAIT_MS = Math.min(Number(process.env.CODZEE_FINISH_WAIT_MS) || 12e4, 17e4);
+var STARTED = Date.now();
+var DEADLINE_MS = 17e4;
+var LATE = Symbol("late");
 var EDIT_TOOLS = /* @__PURE__ */ new Set(["apply_patch"]);
-var FIX_COMMAND = /(^|\s|\[)\$codzee:fix\b/;
+var FIX_COMMAND = /^\[?\$codzee:fix\b/;
+var NOTHING_SAID = "Codzee had nothing to review in this task's changes.";
 async function readStdin() {
   let data = "";
   for await (const chunk of process.stdin) data += chunk;
@@ -1034,6 +1081,11 @@ async function readStdin() {
   }
 }
 var say = (obj) => new Promise((resolve) => process.stdout.write(JSON.stringify(obj), resolve));
+var sleep2 = (ms) => new Promise((r) => setTimeout(r, ms).unref());
+var isFix = (prompt) => {
+  const lines = String(prompt ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+  return lines.length > 0 && (FIX_COMMAND.test(lines[0]) || FIX_COMMAND.test(lines[lines.length - 1]));
+};
 var baseline = (snap) => ({ root: snap.root, head: snap.head, files: snap.files, fingerprint: snap.fingerprint });
 async function main() {
   const event = process.argv[2];
@@ -1057,11 +1109,22 @@ async function main() {
   const session = input.session_id;
   if (event === "prompt") {
     const running = getTurn(session);
-    const keep = running && running.root === repo.root && running.files && (running.edited || running.ranBash);
-    const fixing = FIX_COMMAND.test(String(input.prompt ?? ""));
-    if (!keep) saveTurn(session, { ...baseline(await snapshot(cwd)), edited: false, ranBash: false, fixing, startedAt: Date.now() });
-    else if (fixing && !running.fixing) saveTurn(session, { ...running, fixing });
-    if (!fixing && !noReviewsLeft(token)) await new Promise((r) => process.stdout.write(COMING, r));
+    const fixing = isFix(input.prompt);
+    const unfinished = running && running.root === repo.root && running.files && (running.edited || running.ranBash);
+    let keep = unfinished && !(running.fixing && !fixing);
+    let start = null;
+    if (keep && fixing && !running.fixing) {
+      const task2 = await changedByTask(cwd, running, running.startedAt ?? Date.now());
+      if (task2.unknownStart || task2.paths.length === 0) {
+        keep = false;
+        start = task2.now;
+      }
+    }
+    if (!keep) {
+      saveTurn(session, { ...baseline(start ?? await snapshot(cwd)), edited: false, ranBash: false, fixing, noRemoteSaid: running?.noRemoteSaid, startedAt: Date.now() });
+    }
+    const reviewing = keep ? !running.fixing : !fixing;
+    if (reviewing && !noReviewsLeft(token) && await hasRemote(repo)) await new Promise((r) => process.stdout.write(COMING, r));
     return;
   }
   const turn = getTurn(session);
@@ -1077,23 +1140,46 @@ async function main() {
   if (event !== "stop") return;
   if (!turn.edited && !turn.ranBash) return;
   const task = await changedByTask(cwd, turn, turn.startedAt ?? turn.at ?? Date.now());
-  saveTurn(session, { ...baseline(task.now), edited: false, ranBash: false, startedAt: Date.now() });
-  if (turn.fixing || task.unknownStart || task.paths.length === 0) return;
+  const next = { ...baseline(task.now), edited: false, ranBash: false, noRemoteSaid: turn.noRemoteSaid, startedAt: Date.now() };
+  saveTurn(session, next);
+  if (turn.fixing || task.unknownStart) return;
+  if (task.paths.length === 0) {
+    if (turn.edited && await hasRemote(repo)) await say({ systemMessage: NOTHING_SAID });
+    return;
+  }
   const scope = task.committed ? "all" : "uncommitted";
   const what = task.committed ? "this task's changes and commits" : "this task's changes";
   let result;
   try {
-    result = await runReview({ dir: cwd, scope, maxWaitMs: WAIT_MS, only: task.paths });
+    result = await Promise.race([
+      runReview({ dir: cwd, scope, maxWaitMs: WAIT_MS, only: task.paths }),
+      sleep2(Math.max(0, DEADLINE_MS - (Date.now() - STARTED))).then(() => LATE)
+    ]);
   } catch (err) {
     const msg = String(err?.message ?? err);
-    if (msg.startsWith(NOTHING) || msg === "No uncommitted changes") return;
+    if (msg.startsWith(NOTHING) || msg === "No uncommitted changes") {
+      const notes = msg.startsWith(`${NOTHING}.`) ? msg.slice(NOTHING.length + 1) : "";
+      await say({ systemMessage: NOTHING_SAID + notes });
+      return;
+    }
+    if (msg.startsWith(NO_REMOTE)) {
+      if (turn.noRemoteSaid) return;
+      saveTurn(session, { ...next, noRemoteSaid: true });
+    }
     await say({ systemMessage: `Codzee review on finish skipped: ${msg}` });
     return;
   }
+  if (result === LATE) {
+    await say({ systemMessage: `Codzee is still reviewing ${what}. Run $codzee:show in a minute to see the findings.` });
+    return;
+  }
   const { review, usageText, cached } = result;
-  if (cached) return;
   const left = usageText ? `
 ${usageText}.` : "";
+  if (cached) {
+    await say({ systemMessage: `Codzee already reviewed these exact changes. Run $codzee:show to see the findings.${left}` });
+    return;
+  }
   if (review.status === "running") {
     await say({
       systemMessage: `Codzee is still reviewing ${what}. Run $codzee:show in a minute to see the findings.${left}`

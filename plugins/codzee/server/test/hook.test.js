@@ -119,6 +119,157 @@ test("a $codzee:fix chip from the ChatGPT app counts as a fix too", async (t) =>
   assert.equal(s.codzee.started().length, 0);
 });
 
+test("a fix stopped before its end isn't reviewed with the next task, which is announced and reviewed", async (t) => {
+  const s = await setup(t);
+  await s.run("prompt", { prompt: "$codzee:fix" });
+  s.edit("fixed");
+  await s.patch(); // the user stops the fix here: no Stop
+  assert.equal((await s.prompt()).out, COMING);
+  write(s.root, "other.js", "next task\n");
+  await s.patch();
+  await s.run("stop");
+  assert.deepEqual(s.codzee.started()[0].body.files.map((x) => x.path), ["other.js"]);
+});
+
+test("a fix after a task stopped before its end is reviewed with that task: no edit is lost", async (t) => {
+  const s = await setup(t);
+  await s.prompt();
+  s.edit("two!");
+  await s.patch(); // stopped here: no Stop
+  assert.equal((await s.run("prompt", { prompt: "$codzee:fix" })).out, COMING);
+  write(s.root, "other.js", "fixed\n");
+  await s.patch();
+  await s.run("stop");
+  assert.deepEqual(s.codzee.started()[0].body.files.map((x) => x.path).sort(), ["app.js", "other.js"]);
+});
+
+test("only the command starts a fix: a mention in a sentence doesn't", async (t) => {
+  const s = await setup(t);
+  assert.equal((await s.run("prompt", { prompt: "Rename foo. ($codzee:fix missed it.)" })).out, COMING);
+  s.edit("two!");
+  await s.patch();
+  assert.match((await s.run("stop")).message, /^Codzee found/);
+  // On a line of its own, after other text (an editor can put the open file first), it does.
+  const s2 = await setup(t);
+  assert.equal((await s2.run("prompt", { prompt: "src/app.js\n$codzee:fix minor" })).out, "");
+  s2.edit("fixed");
+  await s2.patch();
+  assert.equal((await s2.run("stop")).out, "");
+  assert.equal(s2.codzee.started().length, 0);
+});
+
+test("only files that look like secrets changed: the user is told nothing was sent", async (t) => {
+  const s = await setup(t);
+  await s.prompt();
+  write(s.root, ".env", "KEY=SECRET_VALUE_123\n");
+  await s.patch();
+  assert.equal(
+    (await s.run("stop")).message,
+    "Codzee had nothing to review in this task's changes. Files that look like they hold secrets are never sent: .env."
+  );
+  assert.equal(s.codzee.started().length, 0);
+});
+
+test("without a git remote: no review is announced, and the user is told once", async (t) => {
+  const s = await setup(t);
+  git(s.root, "remote", "remove", "origin");
+  assert.equal((await s.prompt()).out, "");
+  s.edit("two!");
+  await s.patch();
+  assert.match((await s.run("stop")).message, /^Codzee review on finish skipped: This folder has no git remote/);
+  await s.prompt();
+  s.edit("two!!");
+  await s.patch();
+  assert.equal((await s.run("stop")).out, "");
+  assert.equal(s.codzee.started().length, 0);
+});
+
+test("a fix after a stopped task that only ran a command, changing nothing, uses no review", async (t) => {
+  const s = await setup(t);
+  await s.prompt();
+  await s.shell(); // stopped here: no Stop, and nothing changed
+  assert.equal((await s.run("prompt", { prompt: "$codzee:fix" })).out, "");
+  s.edit("fixed");
+  await s.patch();
+  assert.equal((await s.run("stop")).out, "");
+  assert.equal(s.codzee.started().length, 0);
+});
+
+test("a fix command in pasted text in the middle of a prompt doesn't make it a fix", async (t) => {
+  const s = await setup(t);
+  assert.equal((await s.run("prompt", { prompt: "Look at this log:\n    $codzee:fix minor\nthen add a feature" })).out, COMING);
+});
+
+test("files changed only where Codzee doesn't review: the user is told", async (t) => {
+  const s = await setup(t);
+  write(s.root, ".gitignore", "build/\n");
+  git(s.root, "add", "-A");
+  git(s.root, "commit", "-q", "-m", "ignore build");
+  await s.prompt();
+  write(s.root, "build/out.js", "generated\n");
+  await s.patch();
+  assert.equal((await s.run("stop")).message, "Codzee had nothing to review in this task's changes.");
+  assert.equal(s.codzee.started().length, 0);
+});
+
+test("a branch switch and a commit that ends where the task started is still the task's", async (t) => {
+  const s = await setup(t, { review: done([]) });
+  await s.prompt();
+  git(s.root, "switch", "-q", "-c", "other", "main");
+  write(s.root, "app.js", "one\ntwo!\nthree\n");
+  git(s.root, "commit", "-q", "-a", "-m", "port a change");
+  git(s.root, "switch", "-q", "feature");
+  write(s.root, "app.js", "one\ntwo!\nthree\n");
+  git(s.root, "commit", "-q", "-a", "-m", "the change here too");
+  await s.shell();
+  await s.run("stop");
+  assert.deepEqual(s.codzee.started()[0].body.files.map((x) => x.path), ["app.js"]);
+});
+
+test("a hand-ported change committed on a new branch counts, though the old tip had the same file", async (t) => {
+  const s = await setup(t, { review: done([]) });
+  // The task starts on a branch whose tip changed app.js and y.js.
+  s.edit("two!");
+  write(s.root, "y.js", "y\n");
+  git(s.root, "add", "-A");
+  git(s.root, "commit", "-q", "-m", "user work");
+  await s.prompt();
+  // It starts a new branch from main and makes only the app.js change again.
+  git(s.root, "switch", "-q", "-c", "port", "main");
+  s.edit("two!");
+  git(s.root, "commit", "-q", "-a", "-m", "port");
+  await s.shell();
+  await s.run("stop");
+  assert.deepEqual(s.codzee.started()[0].body.files.map((x) => x.path), ["app.js"]);
+});
+
+test("a fix after a stopped task whose edits changed nothing here uses no review", async (t) => {
+  const s = await setup(t);
+  write(s.root, ".gitignore", "build/\n");
+  git(s.root, "add", "-A");
+  git(s.root, "commit", "-q", "-m", "ignore build");
+  await s.prompt();
+  write(s.root, "build/out.js", "generated\n");
+  await s.patch(); // stopped here: no Stop
+  assert.equal((await s.run("prompt", { prompt: "$codzee:fix" })).out, "");
+  s.edit("fixed");
+  await s.patch();
+  assert.equal((await s.run("stop")).out, "");
+  assert.equal(s.codzee.started().length, 0);
+});
+
+test("without a git remote, edits to ignored files say nothing", async (t) => {
+  const s = await setup(t);
+  git(s.root, "remote", "remove", "origin");
+  write(s.root, ".gitignore", "build/\n");
+  git(s.root, "add", "-A");
+  git(s.root, "commit", "-q", "-m", "ignore build");
+  await s.prompt();
+  write(s.root, "build/out.js", "generated\n");
+  await s.patch();
+  assert.equal((await s.run("stop")).out, "");
+});
+
 test("a stop another hook blocked is still reviewed: the task may have changed more", async (t) => {
   const s = await setup(t);
   await s.prompt();
@@ -156,13 +307,15 @@ for (const [name, [options, act]] of Object.entries(quiet)) {
 
 test("on for one repository only", async (t) => {
   const s = await setup(t, { on: {} });
-  write(s.home, "settings.json", JSON.stringify({ repos: { [s.root]: { reviewOnFinish: true }, "/other": { reviewOnFinish: false } } }));
+  // Settings are kept under the repository's folder as git gives it (C:/... on Windows).
+  const here = git(s.root, "rev-parse", "--show-toplevel").trim();
+  write(s.home, "settings.json", JSON.stringify({ repos: { [here]: { reviewOnFinish: true }, "/other": { reviewOnFinish: false } } }));
   await s.run("prompt");
   s.edit("two!");
   await s.patch();
   await s.run("stop");
   assert.equal(s.codzee.started().length, 1);
-  write(s.home, "settings.json", JSON.stringify({ reviewOnFinish: true, repos: { [s.root]: { reviewOnFinish: false } } }));
+  write(s.home, "settings.json", JSON.stringify({ reviewOnFinish: true, repos: { [here]: { reviewOnFinish: false } } }));
   await s.run("prompt");
   s.edit("four!");
   await s.patch();
@@ -178,7 +331,7 @@ test("a review that takes too long can be seen later with $codzee:show", async (
   assert.match((await s.run("stop")).message, /still reviewing.*\$codzee:show/s);
 });
 
-test("secrets are not sent, and bad input or a folder without git is ignored", async (t) => {
+test("secrets are not sent, and a folder without git is ignored", async (t) => {
   const s = await setup(t, { review: done([]) });
   await s.run("prompt");
   write(s.root, ".env", "KEY=SECRET_VALUE_123\n");
@@ -387,7 +540,8 @@ test("a task that amends a commit is reviewed", async (t) => {
   await s.run("stop");
   const body = s.codzee.started()[0].body;
   assert.equal(body.scope, "all");
-  assert.ok(body.files.map((f) => f.path).includes("app.js"));
+  // The user's own file came along in the amended commit, unchanged: not the task's.
+  assert.deepEqual(body.files.map((f) => f.path), ["app.js"]);
 });
 
 test("a rebase onto someone else's new commits is not the task's work", async (t) => {
@@ -476,7 +630,8 @@ test("an empty new file uses no review", async (t) => {
   await s.run("prompt");
   write(s.root, "empty.txt", "");
   await s.patch();
-  assert.equal((await s.run("stop")).out, "");
+  // Codex said a review follows, so the user is told there was nothing to review.
+  assert.equal((await s.run("stop")).message, "Codzee had nothing to review in this task's changes.");
   assert.equal(s.codzee.started().length, 0);
 });
 

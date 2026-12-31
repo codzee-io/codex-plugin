@@ -14,7 +14,7 @@ const MAX_BYTES = 5 * 1024 * 1024;
 const MAX_REMOTES = 5;
 const SNIFF_BYTES = 8000;
 
-const NO_REMOTE = "This folder has no git remote";
+export const NO_REMOTE = "This folder has no git remote";
 const NO_DEFAULT_BRANCH =
   "Couldn't find the remote's default branch. Run git fetch (and git remote set-head origin --auto), then try again.";
 const SHALLOW = "This is a shallow clone. Run git fetch --unshallow and try again.";
@@ -34,9 +34,9 @@ export class ChangeError extends Error {}
 const PRE = ["-c", "core.quotepath=off", "-c", "color.ui=false", "-c", "core.fsmonitor=false", "--no-pager", "--literal-pathspecs"];
 const DIFF = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/"];
 
-function rawGit(args, cwd) {
+function rawGit(args, cwd, input) {
   return new Promise((resolve, reject) => {
-    execFile(
+    const child = execFile(
       "git",
       [...PRE, ...args],
       { cwd, encoding: "buffer", maxBuffer: 32 * 1024 * 1024, windowsHide: true },
@@ -50,10 +50,14 @@ function rawGit(args, cwd) {
         });
       }
     );
+    if (input !== undefined) {
+      child.stdin.on("error", () => {});
+      child.stdin.end(input);
+    }
   });
 }
 
-const git = (repo, args) => rawGit(args, repo.root);
+const git = (repo, args, input) => rawGit(args, repo.root, input);
 const text = (r) => r.stdout.toString("utf8");
 
 /** A folder the user named, checked before git runs in it (git would report it as "git isn't installed"). */
@@ -70,6 +74,9 @@ export function checkFolder(dir) {
  * main checkout's, the same for every git worktree of one repository, so a setting made for
  * "this repository" also applies in its worktrees (the Codex app runs tasks in worktrees).
  */
+/** Whether the repository has a git remote: a review needs one, to find its Codzee project. */
+export const hasRemote = async (repo) => (await remotes(repo)).length > 0;
+
 export async function openRepo(dir) {
   checkFolder(dir);
   const r = await rawGit(["rev-parse", "--show-toplevel"], dir);
@@ -512,6 +519,17 @@ async function workingStates(repo, paths) {
     }
   }
   const hash = async (list, flags) => {
+    // One git process for all of them: a task starts with this, in every prompt. (A path with a
+    // line break can't be passed this way; a file that vanished meanwhile fails the call.)
+    const plain = list.filter((p) => !p.includes("\n"));
+    if (plain.length > 1) {
+      const r = await git(repo, ["hash-object", ...flags, "--stdin-paths"], plain.join("\n") + "\n");
+      const ids = r.code === 0 ? text(r).split("\n").map((l) => l.trim()).filter(Boolean) : [];
+      if (ids.length === plain.length) {
+        plain.forEach((p, k) => (out[p] = ids[k]));
+        list = list.filter((p) => p.includes("\n"));
+      }
+    }
     for (let i = 0; i < list.length; i += 100) {
       const group = list.slice(i, i + 100);
       const r = await git(repo, ["hash-object", ...flags, "--", ...group]);
@@ -641,6 +659,26 @@ async function changedLines(repo, sha) {
   );
 }
 
+async function replaced(repo, old, commits) {
+  const parents = async (sha) => {
+    const r = await git(repo, ["rev-parse", `${sha}^@`]);
+    return r.code === 0 ? text(r).trim() : null;
+  };
+  const was = await parents(old);
+  if (was === null) return false;
+  let same = false;
+  for (const sha of commits) if ((await parents(sha)) === was) same = true;
+  if (!same) return false;
+  const r = await git(repo, ["for-each-ref", "--contains", old, "--format=%(refname)", "refs/heads"]);
+  return r.code === 0 && text(r).trim() === "";
+}
+
+// The files a commit itself changed.
+async function commitPaths(repo, sha) {
+  const r = await git(repo, ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", "--no-renames", sha]);
+  return new Set(r.code === 0 ? text(r).split("\0").filter(Boolean) : []);
+}
+
 async function taskMerges(repo, oldHead, newHead, startedAt) {
   if (!oldHead || !newHead || oldHead === newHead) return [];
   const r = await git(repo, ["log", "--format=%H %ct", "--merges", newHead, "--not", oldHead, "--remotes"]);
@@ -686,6 +724,20 @@ export async function changedByTask(dir, before, startedAt) {
   for (const sha of merges) {
     const r = await git(repo, ["diff-tree", "--cc", "--no-commit-id", "--name-only", "-z", sha]);
     if (r.code === 0) for (const p of text(r).split("\0").filter(Boolean)) paths.add(p);
+  }
+  // After an amend (a task commit took the old HEAD's place: same parents, and the old HEAD is on
+  // no branch any more), a file of the old HEAD's own commit that is the same at the start and
+  // the end is not the task's change: the amend carried the user's own committed file along.
+  const others = [...paths].filter((p) => !(p in states));
+  const amended = others.length > 0 && before.head && (await replaced(repo, before.head, commits));
+  const own = amended ? await commitPaths(repo, before.head) : new Set();
+  if (others.length > 0) {
+    const a = await commitStates(repo, before.head, others);
+    const b = await commitStates(repo, now.head, others);
+    for (const p of others) {
+      states[p] = [a[p], b[p]];
+      if (own.has(p) && a[p] === b[p]) paths.delete(p);
+    }
   }
   const ends = Object.fromEntries([...paths].map((p) => [p, states[p] ?? null]));
   return { paths: [...paths].sort(), committed: commits.length + merges.length > 0, now, ends, from: before.head };
