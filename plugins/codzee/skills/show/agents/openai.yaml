@@ -1,0 +1,6 @@
+interface:
+  display_name: "Codzee: show"
+  short_description: "Full findings of the latest review (uses no review)"
+  default_prompt: "Use $codzee:show to show the full findings of my latest Codzee review."
+policy:
+  allow_implicit_invocation: false

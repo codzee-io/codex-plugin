@@ -9,7 +9,7 @@ const PLUGIN = fileURLToPath(new URL("../../", import.meta.url));
 const REPO = path.join(PLUGIN, "../..");
 const read = (root, p) => fs.readFileSync(path.join(root, p), "utf8");
 const json = (root, p) => JSON.parse(read(root, p));
-const SKILLS = ["auto-review", "fix", "login", "logout", "review", "settings", "status"];
+const SKILLS = ["auto-review", "fix", "login", "logout", "review", "settings", "show", "status"];
 
 test("the marketplace lists the plugin at a path that holds it", () => {
   const market = json(REPO, ".agents/plugins/marketplace.json");

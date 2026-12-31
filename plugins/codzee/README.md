@@ -31,6 +31,7 @@ In the Codex CLI, type these in a chat. In the ChatGPT desktop app, start typing
 | `$codzee:logout` | Sign out, on Codzee and on this computer | No |
 | `$codzee:status` | Account, editor reviews left this month, settings | No |
 | `$codzee:review [all\|committed\|uncommitted]` | Review your changes (default `all`) | **Yes, 1** |
+| `$codzee:show [review-id]` | Show every finding of the latest review (or of a given one) in full | No |
 | `$codzee:fix [review-id] [critical\|major\|minor]` | Fix the critical and major findings of the latest review (or of a given one). If there are only minor ones, it lists them and asks first. Codex then checks its own fixes and runs your tests if it can | No |
 | `$codzee:settings [auto-review\|review-on-finish] [on\|off] [everywhere]` | Turn the automatic options on or off | No |
 
@@ -59,17 +60,21 @@ Both can be set for one repository or `everywhere` (a repository's own setting w
 - **Automatic reviews** (`$codzee:settings auto-review on`): when you ask Codex to review your code, it may start a Codzee
   review itself, once per task, after the changes are done.
 - **Review on finish** (`$codzee:settings review-on-finish on`): when a task in which Codex changed code finishes, Codzee
-  reviews those changes **once**, including any commits Codex made. Never after each edit, never for changes only you made,
-  never twice for the same changes. You decide whether to use `$codzee:fix`.
+  reviews the files that task changed **once**, including any commits Codex made, and shows a short list: one line per
+  finding. `$codzee:show` shows the full details, and `$codzee:fix` fixes them; neither uses a review. Never after each edit,
+  never for changes you made before the task, never for a branch switch or pull, never twice for the same changes.
+
+Settings made for a repository also apply in its git worktrees, where the ChatGPT desktop app runs tasks.
 
 ### Approve the hooks
 
 Review on finish needs three hooks, and Codex skips a plugin's hooks until you approve them:
 
 - **CLI:** type `/hooks` and approve the three Codzee hooks.
-- **Desktop app:** Settings > Hooks.
+- **Desktop app:** use the **Review hooks** button when it appears, or Settings > Hooks where your version has it. If it has
+  neither (the Windows app at the time of writing), approve them once in the CLI: both use the same settings.
 
-Codex asks again when an update changes them. The hooks do nothing while review on finish is off, and the rest of the
+Then start a new chat: a chat that was already open doesn't run them. Codex asks again when an update changes them. The hooks do nothing while review on finish is off, and the rest of the
 plugin works without them.
 
 ## Privacy
@@ -79,8 +84,10 @@ plugin works without them.
 To Codzee: the diff of the chosen changes, the full contents of the changed files (including new files git doesn't track
 yet), and the repository's remote address with any password or token removed.
 
-**Never:** files that look like they hold secrets (`.env`, `*.pem`, `id_rsa`, `.npmrc`, …), binary files and symlinks. Files
-left out as secrets are listed by name in the result.
+**Never:** files whose names show they usually hold secrets (`.env`, `prod.env`, `*.pem`, `id_rsa`, `.npmrc`,
+`secrets.yml`, `service-account.json`, `*.tfvars`, `*.tfstate`, …), binary files, symlinks and files over 5 MB. The filter
+goes by file name: a password written into a normal source file is sent with that file. Files left out are listed by name
+in the result.
 
 The plugin doesn't look at your ChatGPT account or how Codex is signed in.
 

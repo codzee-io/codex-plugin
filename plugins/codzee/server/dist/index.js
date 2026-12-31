@@ -36678,7 +36678,7 @@ var API_URL = safeOrigin(process.env.CODZEE_API_URL, DEFAULT_API);
 var WEB_URL = safeOrigin(process.env.CODZEE_WEB_URL, DEFAULT_WEB);
 var CLIENT = "codex";
 var CLIENT_NAME = "Codex";
-var VERSION = "1.0.3";
+var VERSION = "1.1.0";
 
 // src/api.js
 var NOT_SIGNED_IN = "Not signed in to Codzee. Run $codzee:login to sign in.";
@@ -36844,6 +36844,7 @@ function usageLine(me) {
 // src/changes.js
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
+import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 var MAX_DIFF_CHARS = 4e5;
 var MAX_FILES = 300;
@@ -36852,9 +36853,10 @@ var MAX_BYTES = 5 * 1024 * 1024;
 var MAX_REMOTES = 5;
 var SNIFF_BYTES = 8e3;
 var NO_REMOTE = "This folder has no git remote";
-var NO_DEFAULT_BRANCH = "Couldn't find the remote's default branch. Run git fetch and try again.";
+var NO_DEFAULT_BRANCH = "Couldn't find the remote's default branch. Run git fetch (and git remote set-head origin --auto), then try again.";
 var SHALLOW = "This is a shallow clone. Run git fetch --unshallow and try again.";
 var NOT_REPO = "This folder isn't inside a git repository.";
+var noFolder = (dir) => `This folder doesn't exist: ${dir}`;
 var NO_COMMITS = "This repository has no commits yet.";
 var NO_GIT = "Git isn't installed or isn't on your PATH.";
 var CANT_READ = "Couldn't read your changes from git.";
@@ -36886,25 +36888,52 @@ function rawGit(args, cwd) {
 }
 var git = (repo, args) => rawGit(args, repo.root);
 var text = (r) => r.stdout.toString("utf8");
+function checkFolder(dir) {
+  let ok = false;
+  try {
+    ok = existsSync(dir) && statSync(dir).isDirectory();
+  } catch {
+  }
+  if (!ok) throw new ChangeError(noFolder(dir));
+}
 async function openRepo(dir) {
+  checkFolder(dir);
   const r = await rawGit(["rev-parse", "--show-toplevel"], dir);
   if (r.code !== 0) throw new ChangeError(NOT_REPO);
-  return { root: text(r).trim() };
+  const root = text(r).trim();
+  return { root, settingsRoot: await mainCheckout(root) };
 }
+async function mainCheckout(root) {
+  const r = await rawGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], root);
+  const common = r.code === 0 ? text(r).trim().replace(/\\/g, "/").replace(/\/+$/, "") : "";
+  if (!common || path.posix.basename(common) !== ".git") return root;
+  const main = path.posix.dirname(common);
+  return sameFolder(main, root) ? root : main;
+}
+var sameFolder = (a, b) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
 var stripCredentials = (url2) => url2.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, "$1").replace(/[?#].*$/, "");
+async function remoteNames(repo) {
+  const r = await git(repo, ["remote"]);
+  const names = r.code === 0 ? text(r).split("\n").map((n) => n.trim()).filter(Boolean) : [];
+  const rank = (n) => n === "origin" ? 0 : n === "upstream" ? 1 : 2;
+  return [...new Set(names)].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+}
 async function remotes(repo) {
   const out = [];
-  for (const name of ["origin", "upstream"]) {
+  for (const name of await remoteNames(repo)) {
     const r = await git(repo, ["remote", "get-url", name]);
     const url2 = r.code === 0 ? stripCredentials(text(r).trim()) : "";
-    if (url2 && url2.length <= MAX_PATH) out.push(url2);
+    if (url2 && url2.length <= MAX_PATH && !out.includes(url2)) out.push(url2);
+    if (out.length >= MAX_REMOTES) break;
   }
-  return out.slice(0, MAX_REMOTES);
+  return out;
 }
 async function mergeBase(repo) {
   const head = await git(repo, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
   if (head.code !== 0) throw new ChangeError(NO_COMMITS);
-  for (const ref of ["origin/HEAD", "origin/main", "origin/master"]) {
+  const names = await remoteNames(repo);
+  const refs = [...names.map((n) => `${n}/HEAD`), ...names.flatMap((n) => [`${n}/main`, `${n}/master`])];
+  for (const ref of refs) {
     const r = await git(repo, ["merge-base", "HEAD", ref]);
     const sha = text(r).trim();
     if (r.code === 0 && /^[0-9a-f]{40}([0-9a-f]{24})?$/i.test(sha)) return sha;
@@ -36912,7 +36941,7 @@ async function mergeBase(repo) {
   const shallow = await git(repo, ["rev-parse", "--is-shallow-repository"]);
   throw new ChangeError(text(shallow).trim() === "true" ? SHALLOW : NO_DEFAULT_BRANCH);
 }
-var SECRET_EXT = /\.(?:pem|key|p12|pfx|jks|keystore|ppk)$/;
+var SECRET_EXT = /\.(?:pem|key|p12|pfx|jks|keystore|ppk|tfvars|tfstate|kdbx)$/;
 var SECRET_NAMES = /* @__PURE__ */ new Set([
   "id_rsa",
   "id_dsa",
@@ -36924,15 +36953,21 @@ var SECRET_NAMES = /* @__PURE__ */ new Set([
   ".netrc",
   ".git-credentials",
   ".htpasswd",
-  "credentials",
-  "credentials.json"
+  ".pgpass",
+  ".s3cfg",
+  ".boto",
+  ".dockercfg",
+  "kubeconfig",
+  "terraform.tfstate.backup",
+  "tfvars.json"
 ]);
-var ENV_FILE = /^\.env(?:\..+)?$/;
-var SAFE_ENV = /\.(?:example|sample|template|dist|defaults?)$/;
+var ENV_FILE = /^\.env(?:\..+)?$|^[^.][^/]*\.env(?:\.[^.]+)?$/;
+var SECRET_FILE = /^(?:secrets?|credentials?)(?:[._-][^/]*)?\.(?:json|ya?ml|toml|ini|txt|xml|properties|conf|cfg)$|^credentials?$|service[-_]?account[^/]*\.json$|\.tfvars\.json$/;
+var SAFE_COPY = /\.(?:example|sample|template|dist|defaults?)$|[._-](?:example|sample|template)\.[^.]+$/;
 function isSecretPath(p) {
   const name = (p.split("/").pop() ?? "").toLowerCase();
-  if (ENV_FILE.test(name)) return !SAFE_ENV.test(name);
-  return SECRET_NAMES.has(name) || SECRET_EXT.test(name);
+  if (SAFE_COPY.test(name)) return false;
+  return ENV_FILE.test(name) || SECRET_NAMES.has(name) || SECRET_EXT.test(name) || SECRET_FILE.test(name);
 }
 function chunkPaths(chunk) {
   const m = chunk.match(/^diff --git "?a\/(.+?)"? "?b\/(.+?)"?$/m);
@@ -36962,12 +36997,12 @@ async function changedEntries(repo, from, to) {
   return out;
 }
 var changedPaths = async (repo, from, to) => (await changedEntries(repo, from, to)).filter((f) => !f.link);
-async function diffText(repo, from, to) {
+async function diffChunks(repo, from, to) {
   const r = await git(repo, ["diff", ...DIFF, from, ...to ? [to] : [], "--"]);
   if (r.code !== 0) throw new ChangeError(CANT_READ);
   return text(r).split(/^(?=diff --git )/m).filter(
-    (c) => !/^Binary files .* differ$/m.test(c) && !/^GIT binary patch$/m.test(c) && !/^(?:(?:old|new|deleted file|new file) mode|index \S+) (?:120000|160000)$/m.test(c) && !/^Subproject commit /m.test(c) && (c.trim() === "" || chunkPaths(c).length > 0 && !chunkPaths(c).some(isSecretPath))
-  ).join("");
+    (c) => c.trim() !== "" && !/^Binary files .* differ$/m.test(c) && !/^GIT binary patch$/m.test(c) && !/^(?:(?:old|new|deleted file|new file) mode|index \S+) (?:120000|160000)$/m.test(c) && !/^Subproject commit /m.test(c) && chunkPaths(c).length > 0 && !chunkPaths(c).some(isSecretPath)
+  ).map((c) => ({ paths: chunkPaths(c), text: c }));
 }
 function newFileDiff(p, content) {
   let out = `diff --git a/${p} b/${p}
@@ -36985,7 +37020,7 @@ new file mode 100644
   if (!endsWithNewline) out += "\\ No newline at end of file\n";
   return out;
 }
-var tooLarge = (p) => `${p} is too large to review (over 5 MB).`;
+var LARGE = "large";
 async function readWorkingFile(root, p) {
   const abs = path.join(root, p);
   let st;
@@ -37005,17 +37040,16 @@ async function readWorkingFile(root, p) {
     } finally {
       await fh.close();
     }
-    if (st.size > MAX_BYTES) throw new ChangeError(tooLarge(p));
+    if (st.size > MAX_BYTES) return LARGE;
     return (await fs.readFile(abs)).toString("utf8");
-  } catch (err) {
-    if (err instanceof ChangeError) throw err;
+  } catch {
     return null;
   }
 }
 async function readHeadFile(repo, p) {
   const size = await git(repo, ["cat-file", "-s", `HEAD:${p}`]);
   if (size.code !== 0) return null;
-  if (Number(text(size).trim()) > MAX_BYTES) throw new ChangeError(tooLarge(p));
+  if (Number(text(size).trim()) > MAX_BYTES) return LARGE;
   const r = await git(repo, ["show", `HEAD:${p}`]);
   if (r.code !== 0) return null;
   return r.stdout.subarray(0, SNIFF_BYTES).includes(0) ? "skip" : text(r);
@@ -37072,7 +37106,7 @@ async function availability(repo) {
     uncommitted: uncommitted ? null : NOTHING_UNCOMMITTED
   };
 }
-async function collectChanges(dir, scope) {
+async function collectChanges(dir, scope, { only } = {}) {
   if (!SCOPES.includes(scope)) throw new ChangeError(`Unknown scope "${scope}". Use all, committed or uncommitted.`);
   const repo = await openRepo(dir);
   const remoteList = await remotes(repo);
@@ -37080,6 +37114,8 @@ async function collectChanges(dir, scope) {
   const base = await mergeBase(repo);
   const reason = (await availability(repo))[scope];
   if (reason) throw new ChangeError(reason);
+  const wanted = only ? new Set(only) : null;
+  const keep = (p) => !wanted || wanted.has(p);
   let changed;
   let committedToo = [];
   let untracked = [];
@@ -37094,6 +37130,9 @@ async function collectChanges(dir, scope) {
     committedToo = await changedPaths(repo, base, "HEAD");
     untracked = await untrackedFiles(repo);
   }
+  changed = changed.filter((f) => keep(f.path));
+  untracked = untracked.filter(keep);
+  if (wanted) committedToo = committedToo.filter((f) => keep(f.path));
   const leftOut = [
     ...new Set([...changed, ...committedToo].map((f) => f.path).concat(untracked).filter(isSecretPath))
   ].sort();
@@ -37104,40 +37143,37 @@ async function collectChanges(dir, scope) {
   if (toSend.size > MAX_FILES) throw new ChangeError(`Too many changed files to review at once (${MAX_FILES} at most).`);
   const longPath = [...toSend].find((p) => p.length > MAX_PATH);
   if (longPath) throw new ChangeError(`A file path is too long to review (over ${MAX_PATH} characters): ${longPath.slice(0, 60)}...`);
-  const contents = /* @__PURE__ */ new Map();
-  let diff = scope === "committed" ? await diffText(repo, base, "HEAD") : scope === "all" ? await diffText(repo, base) : await diffText(repo, "HEAD");
-  for (const p of untracked) {
-    const c = await readWorkingFile(repo.root, p);
-    if (c === "skip" || c === null) {
-      toSend.delete(p);
+  const large = /* @__PURE__ */ new Set();
+  const files = [];
+  const untrackedSet = new Set(untracked);
+  for (const p of toSend) {
+    const read = fromHead && !untrackedSet.has(p) ? await readHeadFile(repo, p) : await readWorkingFile(repo.root, p);
+    if (read === LARGE) {
+      large.add(p);
       continue;
     }
-    contents.set(p, c);
-    diff += newFileDiff(p, c);
+    if (read === "skip" || read === null && untrackedSet.has(p)) continue;
+    files.push({ path: p, content: read });
   }
+  const chunks = scope === "committed" ? await diffChunks(repo, base, "HEAD") : scope === "all" ? await diffChunks(repo, base) : await diffChunks(repo, "HEAD");
+  let diff = chunks.filter((c) => c.paths.some(keep) && !c.paths.some((p) => large.has(p))).map((c) => c.text).join("");
+  for (const f of files) if (untrackedSet.has(f.path)) diff += newFileDiff(f.path, f.content);
   if (diff.length > MAX_DIFF_CHARS) {
     throw tooLargeDiff();
   }
-  const files = [];
-  for (const p of toSend) {
-    let c = contents.get(p);
-    if (c === void 0) {
-      const read = fromHead ? await readHeadFile(repo, p) : await readWorkingFile(repo.root, p);
-      if (read === "skip") continue;
-      c = read;
-    }
-    files.push({ path: p, content: c });
-  }
+  const leftOutLarge = [...large].sort();
   if (diff.trim() === "" && files.length === 0) {
-    throw new ChangeError(
-      leftOut.length > 0 ? `${NOTHING}. Files that look like they hold secrets are never sent: ${leftOut.join(", ")}.` : NOTHING
-    );
+    const notes = [
+      leftOut.length > 0 ? ` Files that look like they hold secrets are never sent: ${leftOut.join(", ")}.` : "",
+      leftOutLarge.length > 0 ? ` Files over 5 MB are left out: ${leftOutLarge.join(", ")}.` : ""
+    ].join("");
+    throw new ChangeError(notes ? `${NOTHING}.${notes}` : NOTHING);
   }
   const input2 = { remotes: remoteList, scope, baseSha: base, diff, files };
   if (Buffer.byteLength(JSON.stringify(input2), "utf8") > MAX_BYTES) {
     throw new ChangeError("These changes are too large to send for review (over 5 MB). Review fewer files at a time.");
   }
-  return { root: repo.root, input: input2, leftOut };
+  return { root: repo.root, input: input2, leftOut, leftOutLarge };
 }
 var tooLargeDiff = () => new ChangeError(
   `These changes are too large to review (over ${MAX_DIFF_CHARS.toLocaleString("en-US")} characters of diff). Review fewer files at a time.`
@@ -37197,9 +37233,9 @@ function readSettings() {
   const repos = s.repos && typeof s.repos === "object" ? s.repos : {};
   return { all, repos };
 }
-function getSettings(root = null) {
+function getSettings(root = null, checkout = null) {
   const { all, repos } = readSettings();
-  const own2 = root && repos[root] || {};
+  const own2 = { ...checkout && checkout !== root && repos[checkout] || {}, ...root && repos[root] || {} };
   const out = {};
   const source = {};
   for (const [o, { fallback, valid }] of Object.entries(OPTIONS)) {
@@ -37251,7 +37287,7 @@ var RATE_LIMIT_WAIT_MS = 1e4;
 var ReviewError = class extends Error {
 };
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-var hashInput = (input2) => crypto2.createHash("sha256").update(JSON.stringify(input2)).digest("hex");
+var hashInput = ({ remotes: remotes2, baseSha, diff, files }) => crypto2.createHash("sha256").update(JSON.stringify({ remotes: remotes2, baseSha, diff, files })).digest("hex");
 function requireToken() {
   const token = getToken();
   if (!token) throw new ReviewError(NOT_SIGNED_IN);
@@ -37282,7 +37318,7 @@ async function waitForReview(token, id, maxWaitMs) {
   }
   return { status: "running", summary: null, message: null, findings: [] };
 }
-function record2(root, scope, id, inputHash, review, leftOut) {
+function record2(root, scope, id, inputHash, review, leftOut, leftOutLarge) {
   const rec = {
     id,
     scope,
@@ -37291,14 +37327,15 @@ function record2(root, scope, id, inputHash, review, leftOut) {
     summary: review.summary,
     message: review.message,
     findings: review.findings,
-    leftOut
+    leftOut,
+    leftOutLarge
   };
   saveLastReview(root, rec);
   return rec;
 }
-async function runReview({ dir, scope, maxWaitMs }) {
+async function runReview({ dir, scope, maxWaitMs, only }) {
   const token = requireToken();
-  const { root, input: input2, leftOut } = await collectChanges(dir, scope);
+  const { root, input: input2, leftOut, leftOutLarge } = await collectChanges(dir, scope, { only });
   const inputHash = hashInput(input2);
   const last = getLastReview(root);
   if (last && last.inputHash === inputHash) {
@@ -37308,7 +37345,7 @@ async function runReview({ dir, scope, maxWaitMs }) {
     }
     if (last.status === "running") {
       const review2 = await waitForReview(token, last.id, maxWaitMs);
-      const rec2 = record2(root, scope, last.id, inputHash, review2, leftOut);
+      const rec2 = record2(root, last.scope ?? scope, last.id, inputHash, review2, leftOut, leftOutLarge);
       const usage2 = await getUsage(token).catch(() => null);
       return { review: rec2, usage: usage2, usageText: usageLine(usage2), cached: false };
     }
@@ -37320,9 +37357,9 @@ async function runReview({ dir, scope, maxWaitMs }) {
   const started = await api.startReview(token, input2);
   if (!started.ok) throw new ReviewError(started.message);
   const id = started.value.id;
-  saveLastReview(root, { id, scope, inputHash, status: "running", findings: [], leftOut });
+  saveLastReview(root, { id, scope, inputHash, status: "running", findings: [], leftOut, leftOutLarge });
   const review = await waitForReview(token, id, maxWaitMs);
-  const rec = record2(root, scope, id, inputHash, review, leftOut);
+  const rec = record2(root, scope, id, inputHash, review, leftOut, leftOutLarge);
   const usage = await getUsage(token).catch(() => null);
   return { review: rec, usage, usageText: usageLine(usage), cached: false };
 }
@@ -37343,9 +37380,9 @@ var text2 = (value) => ({
 });
 var fail = (message) => ({ isError: true, content: [{ type: "text", text: message }] });
 function handle(fn) {
-  return async (args) => {
+  return async (args, extra) => {
     try {
-      return text2(await fn(args ?? {}));
+      return text2(await fn(args ?? {}, extra ?? {}));
     } catch (err) {
       if (err instanceof ReviewError || err instanceof ChangeError) return fail(err.message);
       return fail("Something went wrong in the Codzee plugin. Try again.");
@@ -37373,12 +37410,13 @@ function reviewResult({ review, usageText, cached: cached2 }) {
     scope: review.scope,
     reviewed_at: review.savedAt,
     reused_previous_review: cached2 || void 0,
-    note: cached2 ? "These changes were already reviewed, so the earlier result is shown and no review was used." : review.status === "running" ? "The review is still running. Call get_review in a minute to get the result." : void 0,
+    note: review.status === "failed" ? "The review FAILED, so there are no findings: never say no issues were found. Show the message. A failed review is not counted." : cached2 ? "These changes were already reviewed, so the earlier result is shown and no review was used." : review.status === "running" ? "The review is still running. Call get_review in a minute to get the result." : void 0,
     summary: review.summary,
     message: review.message,
     counts: countBySeverity(findings),
     findings,
     files_left_out_as_secrets: review.leftOut?.length ? review.leftOut : void 0,
+    files_left_out_over_5_mb: review.leftOutLarge?.length ? review.leftOutLarge : void 0,
     reviews_left: usageText ?? "unknown"
   };
 }
@@ -37440,26 +37478,66 @@ server.registerTool(
     description: "After sign_in: wait until the user clicks Connect on the Codzee page, then finish signing in. Waits up to 4 minutes per call; if the result's status is 'waiting', call it again.",
     inputSchema: {}
   },
-  handle(async () => {
+  handle(async (_args, { signal }) => {
     const pending = getPendingSignIn();
-    if (!pending) throw new ReviewError("No sign-in is in progress, or it expired. Run $codzee:login to start again.");
+    if (!pending) {
+      const token = getToken();
+      if (token && signInDoneAt > Date.now() - 15 * 6e4) return await signedInResult(token);
+      throw new ReviewError("No sign-in is in progress, or it expired. Run $codzee:login to start again.");
+    }
+    if (!activeWait || activeWait.deviceCode !== pending.deviceCode) {
+      const wait2 = { deviceCode: pending.deviceCode, cancelled: false, waiters: 0 };
+      wait2.promise = waitForConnect(pending, wait2).finally(() => {
+        if (activeWait === wait2) activeWait = null;
+      });
+      activeWait = wait2;
+    }
+    const wait = activeWait;
+    wait.waiters++;
+    let left = false;
+    const leave = () => {
+      if (left) return;
+      left = true;
+      if (--wait.waiters === 0) wait.cancelled = true;
+    };
+    signal?.addEventListener?.("abort", leave, { once: true });
+    try {
+      return await wait.promise;
+    } finally {
+      signal?.removeEventListener?.("abort", leave);
+      if (!left) {
+        left = true;
+        wait.waiters--;
+      }
+    }
+  })
+);
+var activeWait = null;
+var signInDoneAt = 0;
+async function waitForConnect(pending, wait) {
+  {
     let interval = pending.interval * 1e3;
     let retries = 0;
     const until = Math.min(Date.now() + SIGN_IN_WAIT_MS, pending.expiresAt);
-    while (Date.now() < until) {
+    while (Date.now() < until && !wait.cancelled) {
       await sleep2(interval);
+      if (wait.cancelled) break;
       const r = await api.deviceToken(pending.deviceCode);
       if (r.state === "done") {
         setToken(r.token);
         clearPendingSignIn();
+        signInDoneAt = Date.now();
         return await signedInResult(r.token);
       }
       if (r.state === "pending") continue;
       if (r.state === "slow_down") {
-        interval += 5e3;
+        interval = Math.min(interval + 5e3, 6e4);
+        savePendingSignIn({ ...pending, interval: interval / 1e3 });
         continue;
       }
       if (r.state === "expired") {
+        const token = getToken();
+        if (token && !getPendingSignIn()) return await signedInResult(token);
         clearPendingSignIn();
         throw new ReviewError("The sign-in code expired before it was confirmed. Run $codzee:login to get a new one.");
       }
@@ -37480,8 +37558,8 @@ server.registerTool(
       user_code: pending.userCode,
       next_step: "Still waiting for Connect on the Codzee page. Call wait_for_sign_in again."
     };
-  })
-);
+  }
+}
 server.registerTool(
   "sign_out",
   {
@@ -37504,16 +37582,19 @@ server.registerTool(
 var PATH_ARG = external_exports.string().describe("Absolute path of the user's current working directory, or of any folder in the repository. Required.");
 function folder(dir) {
   if (!path3.isAbsolute(dir)) throw new ChangeError("Give the absolute path of the user's working directory.");
+  checkFolder(dir);
   return dir;
 }
-async function repoRoot(dir) {
+async function repoAt(dir) {
   folder(dir);
   try {
-    return (await openRepo(dir)).root;
+    return await openRepo(dir);
   } catch {
     return null;
   }
 }
+var settingsFor = (repo) => repo ? getSettings(repo.settingsRoot, repo.root) : getSettings(null);
+var shownRoot = (repo) => repo?.settingsRoot ?? null;
 var describeSettings = (settings, root) => ({
   repository: root ?? "(not in a git repository: showing the settings for all repositories)",
   autoReview: settings.autoReview,
@@ -37529,9 +37610,9 @@ server.registerTool(
     inputSchema: { path: PATH_ARG }
   },
   handle(async ({ path: dir }) => {
-    const root = await repoRoot(dir);
+    const repo = await repoAt(dir);
     const token = getToken();
-    const settings = describeSettings(getSettings(root), root);
+    const settings = describeSettings(settingsFor(repo), shownRoot(repo));
     if (!token) return { signed_in: false, next_step: "Run $codzee:login to sign in.", settings };
     const me = await getUsage(token);
     return {
@@ -37556,8 +37637,8 @@ server.registerTool(
     inputSchema: { path: PATH_ARG }
   },
   handle(async ({ path: dir }) => {
-    const root = await repoRoot(dir);
-    return describeSettings(getSettings(root), root);
+    const repo = await repoAt(dir);
+    return describeSettings(settingsFor(repo), shownRoot(repo));
   })
 );
 server.registerTool(
@@ -37573,15 +37654,15 @@ server.registerTool(
     }
   },
   handle(async ({ autoReview, reviewOnFinish, everywhere = false, path: dir }) => {
-    const root = everywhere ? null : await repoRoot(dir);
+    const here = await repoAt(dir);
+    const root = everywhere ? null : shownRoot(here);
     if (!everywhere && !root) {
       throw new ReviewError("This folder isn't inside a git repository. Use everywhere: true to change the setting for all repositories.");
     }
     const updated = updateSettings({ autoReview, reviewOnFinish }, root);
-    const here = await repoRoot(dir);
     return {
       changed_for: everywhere ? "all repositories" : root,
-      settings: describeSettings(here ? getSettings(here) : updated, here),
+      settings: describeSettings(here ? settingsFor(here) : updated, shownRoot(here)),
       note: "Each Codzee review uses one of the developer's monthly editor reviews (the limit comes from the account; status shows it)."
     };
   })
@@ -37598,7 +37679,7 @@ server.registerTool(
     }
   },
   handle(async ({ path: dir, scope = "all", trigger = "auto" }) => {
-    if (trigger === "auto" && !getSettings(await repoRoot(dir)).autoReview) {
+    if (trigger === "auto" && !settingsFor(await repoAt(dir)).autoReview) {
       throw new ReviewError(
         "Automatic Codzee reviews are off, to save the monthly review limit. Don't start a Codzee review now. Tell the user they can run $codzee:review, or turn automatic reviews on for this repository with $codzee:settings auto-review on."
       );
@@ -37619,10 +37700,10 @@ server.registerTool(
     }
   },
   handle(async ({ review_id, path: dir }) => {
-    folder(dir);
     const token = requireToken();
-    const { root } = await openRepo(dir);
-    const last = getLastReview(root);
+    const repo = review_id ? await repoAt(dir) : await openRepo(folder(dir));
+    const root = repo?.root ?? null;
+    const last = root ? getLastReview(root) : null;
     const id = review_id || last?.id;
     if (!id) throw new ReviewError("No Codzee review yet for this repository. Run $codzee:review first.");
     let review;
@@ -37632,7 +37713,8 @@ server.registerTool(
       const r = await api.getReview(token, id);
       if (!r.ok) throw new ReviewError(r.message);
       review = r.value.status === "running" ? await waitForReview(token, id, TOOL_WAIT_MS) : r.value;
-      review = { ...review, id, scope: last?.id === id ? last.scope : void 0, leftOut: last?.id === id ? last.leftOut : [] };
+      const mine = last?.id === id;
+      review = { ...review, id, scope: mine ? last.scope : void 0, leftOut: mine ? last.leftOut : [], leftOutLarge: mine ? last.leftOutLarge : [] };
       if (last && last.id === id) saveLastReview(root, { ...last, ...review });
     }
     const usage = await getUsage(token).catch(() => null);

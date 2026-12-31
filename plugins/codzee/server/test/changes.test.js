@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { collectChanges } from "../src/changes.js";
+import { collectChanges, isSecretPath, openRepo } from "../src/changes.js";
 import { git, makeRepo, startBranch, write } from "./helpers.js";
 
 const SECRET = "SECRET_VALUE_123";
@@ -57,4 +57,66 @@ test("nothing to review, no remote and an unknown scope are explained", async (t
   await assert.rejects(collectChanges(root, "everything"), /Unknown scope/);
   write(root, ".env", `KEY=${SECRET}\n`);
   await assert.rejects(collectChanges(root, "uncommitted"), (e) => /\.env/.test(e.message) && !e.message.includes(SECRET));
+});
+
+test("files named like secrets are left out; shared copies and code are not", () => {
+  const secret = [
+    ".env", ".env.local", "config/.env.production", "prod.env", "prod.env.local", "id_rsa", "key.pem", ".npmrc",
+    "credentials", "credentials.json", "credentials.yml", "secrets.json", "config/secrets.yml", "secret.toml",
+    "service-account.json", "gcp-service-account-key.json", "terraform.tfvars", "prod.tfvars.json", "terraform.tfstate",
+    ".pgpass", ".s3cfg",
+  ];
+  const fine = [
+    "app.js", ".env.example", ".env.sample", "dev.env.example", "secrets.example.json", "credentials.template.yml",
+    "env.js", "src/env.ts", "environment.ts", ".environment", "secretary.js", "credentials_test.go", "README.md",
+  ];
+  for (const p of secret) assert.equal(isSecretPath(p), true, p);
+  for (const p of fine) assert.equal(isSecretPath(p), false, p);
+});
+
+test("a file over 5 MB is left out and named, and the rest is still reviewed", async (t) => {
+  const root = makeRepo(t);
+  startBranch(root);
+  write(root, "big.log", "x".repeat(5 * 1024 * 1024 + 1));
+  write(root, "app.js", "one\nedited\nthree\n");
+  const r = await collectChanges(root, "all");
+  assert.deepEqual(sent(r), ["app.js"]);
+  assert.deepEqual(r.leftOutLarge, ["big.log"]);
+  assert.doesNotMatch(r.input.diff, /big\.log/);
+  // Tracked and committed too: its diff is left out as well.
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "big");
+  const committed = await collectChanges(root, "committed");
+  assert.deepEqual(sent(committed), ["app.js"]);
+  assert.deepEqual(committed.leftOutLarge, ["big.log"]);
+  assert.doesNotMatch(committed.input.diff, /big\.log/);
+});
+
+test("a remote with any name works, and its own default branch is used", async (t) => {
+  const root = makeRepo(t);
+  git(root, "remote", "add", "github", "https://user:pass@example.invalid/team/app.git");
+  git(root, "update-ref", "refs/remotes/github/trunk", "main");
+  git(root, "symbolic-ref", "refs/remotes/github/HEAD", "refs/remotes/github/trunk");
+  git(root, "switch", "-q", "-c", "feature");
+  write(root, "app.js", "one\nedited\nthree\n");
+  const r = await collectChanges(root, "all");
+  assert.deepEqual(r.input.remotes, ["https://example.invalid/team/app.git"]);
+  assert.equal(r.input.baseSha, git(root, "rev-parse", "main").trim());
+});
+
+test("only: just the given files are reviewed, against the same base", async (t) => {
+  const root = makeRepo(t);
+  startBranch(root);
+  write(root, "app.js", "one\nedited\nthree\n");
+  write(root, "other.js", "not this one\n");
+  const r = await collectChanges(root, "all", { only: ["other.js"] });
+  assert.deepEqual(sent(r), ["other.js"]);
+  assert.doesNotMatch(r.input.diff, /edited/);
+  assert.equal(r.input.baseSha, git(root, "rev-parse", "main").trim());
+});
+
+test("a folder that doesn't exist is named, not taken for a missing git", async (t) => {
+  const root = makeRepo(t);
+  const gone = path.join(root, "no-such-folder");
+  await assert.rejects(openRepo(gone), (e) => /This folder doesn't exist/.test(e.message) && !/isn't installed/.test(e.message));
 });

@@ -139,3 +139,55 @@ test("not signed in: a review sends nothing and says how to sign in; status and 
   assert.deepEqual(settings.set_for, { autoReview: "default", reviewOnFinish: "default" });
   assert.deepEqual(s.codzee.requests, []);
 });
+
+test("get_review with an ID works outside a repository; without one it needs the repository", async (t) => {
+  const s = await startServer(t, { signedIn: true, answers: REVIEWS });
+  const outside = s.home; // a folder that isn't a git repository
+  const r = (await s.call("get_review", { path: outside, review_id: "rev1" })).json();
+  assert.deepEqual(r.findings, [FINDING]);
+  const without = await s.call("get_review", { path: outside });
+  assert.equal(without.error, true);
+  assert.match(without.text[0], /isn't inside a git repository/);
+});
+
+test("the same changes reviewed under another scope reuse the review", async (t) => {
+  const s = await startServer(t, { signedIn: true, answers: REVIEWS });
+  const root = changedRepo(t);
+  await s.call("review_changes", { path: root, trigger: "user", scope: "uncommitted" });
+  const again = (await s.call("review_changes", { path: root, trigger: "user", scope: "all" })).json();
+  assert.equal(again.reused_previous_review, true);
+  assert.equal(s.codzee.started().length, 1);
+});
+
+test("a failed review is never reported as finding nothing", async (t) => {
+  const s = await startServer(t, {
+    signedIn: true,
+    answers: { "POST /api/editor/reviews": { id: "rev1" }, "GET /api/editor/reviews/rev1": { status: "failed", summary: "", message: "Model error", findings: [] } },
+  });
+  const r = (await s.call("review_changes", { path: changedRepo(t), trigger: "user" })).json();
+  assert.equal(r.status, "failed");
+  assert.match(r.note, /never say no issues were found/);
+});
+
+test("a folder that doesn't exist is named", async (t) => {
+  const s = await startServer(t, { signedIn: true });
+  const r = await s.call("review_changes", { path: s.home + "-missing", trigger: "user" });
+  assert.equal(r.error, true);
+  assert.match(r.text[0], /This folder doesn't exist/);
+});
+
+test("waiting for sign-in twice at once polls Codzee once, and both calls are signed in", async (t) => {
+  const start = { deviceCode: "d".repeat(43), userCode: "WDJB-MJHT", interval: 1, expiresIn: 600 };
+  let polls = 0;
+  const s = await startServer(t, {
+    answers: {
+      "POST /api/editor/device/start": (r) => ({ ...start, verificationUri: `http://${r.headers.host}/activate` }),
+      "POST /api/editor/device/token": () => (++polls < 3 ? [400, { error: "authorization_pending" }] : { token: TOKEN }),
+    },
+  });
+  await s.call("sign_in");
+  const [a, b] = await Promise.all([s.call("wait_for_sign_in"), s.call("wait_for_sign_in")]);
+  assert.equal(a.json().signed_in, true);
+  assert.equal(b.json().signed_in, true);
+  assert.equal(polls, 3);
+});

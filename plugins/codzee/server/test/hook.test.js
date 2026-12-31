@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { fakeCodzee, filesIn, git, makeRepo, startBranch, tempDir, TOKEN, write } from "./helpers.js";
 
@@ -43,10 +43,18 @@ test("a task in which Codex edited files gets one review, shown to the user only
   assert.equal(s.codzee.started().length, 0); // never after each edit
   const r = await s.run("stop");
   assert.deepEqual(r.keys, ["systemMessage"]); // Codex isn't made to continue
-  assert.match(r.message, /1 major/);
-  assert.match(r.message, /app\.js:2/);
-  assert.match(r.message, /\$codzee:fix rev1/);
-  assert.match(r.message, /14 of 20 editor reviews left/);
+  assert.equal(
+    r.message,
+    [
+      "Codzee found 1 major problem in this task's changes.",
+      "",
+      "Major",
+      "  app.js:2  Wrong value",
+      "",
+      "$codzee:show for the full details · $codzee:fix to fix the critical and major ones",
+      "14 of 20 editor reviews left this month, resets 1 January.",
+    ].join("\n")
+  );
   assert.equal(s.codzee.started().length, 1);
   assert.equal(s.codzee.started()[0].body.scope, "uncommitted");
 
@@ -64,7 +72,7 @@ test("a change made by a shell command and committed is reviewed with its commit
   s.edit("two!");
   git(s.root, "commit", "-q", "-am", "by Codex");
   await s.shell();
-  assert.match((await s.run("stop")).message, /no issues found/);
+  assert.match((await s.run("stop")).message, /^Codzee found no problems in this task's changes and commits\./);
   assert.equal(s.codzee.started()[0].body.scope, "all");
 });
 
@@ -101,12 +109,12 @@ test("on for one repository only", async (t) => {
   assert.equal(s.codzee.started().length, 1);
 });
 
-test("a review that takes too long is handed over with its ID", async (t) => {
+test("a review that takes too long can be seen later with $codzee:show", async (t) => {
   const s = await setup(t, { review: { status: "running" }, wait: 1000 });
   await s.run("prompt");
   s.edit("two!");
   await s.patch();
-  assert.match((await s.run("stop")).message, /still reviewing.*\$codzee:fix rev1/s);
+  assert.match((await s.run("stop")).message, /still reviewing.*\$codzee:show/s);
 });
 
 test("secrets are not sent, and bad input or a folder without git is ignored", async (t) => {
@@ -121,4 +129,88 @@ test("secrets are not sent, and bad input or a folder without git is ignored", a
   for (const event of ["prompt", "tool", "stop"]) {
     assert.deepEqual((await s.run(event, { cwd: path.dirname(s.home) })).out, "");
   }
+});
+
+test("the user's own changes from before the task are not reviewed", async (t) => {
+  const s = await setup(t, { review: done([]) });
+  write(s.root, "mine.js", "the user's work in progress\n");
+  s.edit("the user's edit");
+  await s.run("prompt");
+  write(s.root, "codex.js", "written by Codex\n");
+  await s.patch();
+  await s.run("stop");
+  const body = s.codzee.started()[0].body;
+  assert.deepEqual(body.files.map((f) => f.path), ["codex.js"]);
+  assert.doesNotMatch(body.diff, /user's/);
+});
+
+test("a file the user had changed and Codex changed again is reviewed", async (t) => {
+  const s = await setup(t, { review: done([]) });
+  s.edit("the user's edit");
+  await s.run("prompt");
+  s.edit("Codex's edit");
+  await s.patch();
+  await s.run("stop");
+  assert.deepEqual(s.codzee.started()[0].body.files.map((f) => f.path), ["app.js"]);
+});
+
+// Makes the last commit an old one, as commits brought in by a pull usually are.
+function backdate(root) {
+  execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.x", "commit", "-q", "--amend", "--no-edit", "--date=2020-01-01T00:00:00Z"], {
+    cwd: root, env: { ...process.env, GIT_COMMITTER_DATE: "2020-01-01T00:00:00Z" }, stdio: "ignore",
+  });
+}
+
+test("a branch switch, pull or reset during a task is not reviewed", async (t) => {
+  const s = await setup(t);
+  git(s.root, "switch", "-q", "-c", "other");
+  write(s.root, "other.js", "on another branch\n");
+  git(s.root, "add", "-A");
+  git(s.root, "commit", "-q", "-m", "other work");
+  backdate(s.root);
+  git(s.root, "switch", "-q", "feature");
+  await s.run("prompt");
+  git(s.root, "merge", "-q", "--ff-only", "other"); // as a pull would
+  await s.shell();
+  assert.equal((await s.run("stop")).out, "");
+  await s.run("prompt");
+  git(s.root, "reset", "-q", "--hard", "HEAD~1");
+  await s.shell();
+  assert.equal((await s.run("stop")).out, "");
+  await s.run("prompt");
+  git(s.root, "switch", "-q", "other");
+  await s.shell();
+  assert.equal((await s.run("stop")).out, "");
+  assert.equal(s.codzee.started().length, 0);
+});
+
+test("old commits brought in during a task are not counted as the task's", async (t) => {
+  const s = await setup(t, { review: done([]) });
+  git(s.root, "switch", "-q", "-c", "old");
+  write(s.root, "old.js", "old work\n");
+  git(s.root, "add", "-A");
+  git(s.root, "commit", "-q", "-m", "old");
+  backdate(s.root);
+  git(s.root, "switch", "-q", "feature");
+  await s.run("prompt");
+  git(s.root, "merge", "-q", "--ff-only", "old");
+  s.edit("two!");
+  await s.patch();
+  await s.run("stop");
+  const body = s.codzee.started()[0].body;
+  assert.equal(body.scope, "uncommitted");
+  assert.deepEqual(body.files.map((f) => f.path), ["app.js"]);
+});
+
+test("a setting for a repository also applies in its worktrees", async (t) => {
+  const s = await setup(t, { on: {}, review: done([]) });
+  const main = git(s.root, "rev-parse", "--show-toplevel").trim(); // the main checkout, as git names it
+  write(s.home, "settings.json", JSON.stringify({ repos: { [main]: { reviewOnFinish: true } } }));
+  const tree = path.join(tempDir(t, "codzee-tree-"), "wt");
+  git(s.root, "worktree", "add", "-q", "-b", "task", tree);
+  await s.run("prompt", { cwd: tree });
+  write(tree, "app.js", "one\nin a worktree\nthree\n");
+  await s.run("tool", { cwd: tree, tool_name: "apply_patch", tool_input: {} });
+  await s.run("stop", { cwd: tree });
+  assert.equal(s.codzee.started().length, 1);
 });

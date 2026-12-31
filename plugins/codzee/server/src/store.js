@@ -72,9 +72,11 @@ function readSettings() {
 }
 
 /** Effective settings for a repository root (or for all repositories when root is null). */
-export function getSettings(root = null) {
+// `root` is the repository's main checkout (the same for all its worktrees). `checkout`, when it
+// differs, is this worktree's own folder: settings saved for it before 1.1.0 still count.
+export function getSettings(root = null, checkout = null) {
   const { all, repos } = readSettings();
-  const own = (root && repos[root]) || {};
+  const own = { ...((checkout && checkout !== root && repos[checkout]) || {}), ...((root && repos[root]) || {}) };
   const out = {};
   const source = {};
   for (const [o, { fallback, valid }] of Object.entries(OPTIONS)) {

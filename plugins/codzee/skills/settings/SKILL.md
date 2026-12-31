@@ -19,15 +19,20 @@ After a change, say whether it applies to this repository or to all repositories
 settings, and explain in one line each:
 - **Automatic reviews**: Codex may start a Codzee review by itself when you ask it to review code,
   once per task after the changes are done.
-- **Review on finish**: when a task in which Codex changed code finishes, Codzee reviews
-  those changes once (including any commits Codex made) and shows what it found. Never after
-  each edit, never for changes only you made, never twice for the same changes. If the
-  review takes more than about 2 minutes, you get its ID to check later with `$codzee:fix`.
+- **Review on finish**: when a task in which Codex changed code finishes, Codzee reviews the files
+  that task changed once (including any commits Codex made) and shows a short list of what it found.
+  `$codzee:show` shows the full details and `$codzee:fix` fixes them, without using a review. Never after
+  each edit, never for changes you made before the task, never twice for the same changes. If the
+  review takes more than about 2 minutes, `$codzee:show` shows it later.
 
 Both are off by default, because each review uses one of the monthly editor reviews
 (the limit comes from the account). After a change, call `status` and show the
 `reviews_left` line (if signed in).
 
-After turning review on finish on, also say: Codex runs a plugin's hooks only after you approve them. Open
-`/hooks` in the Codex CLI, or Settings > Hooks in the ChatGPT desktop app, and approve the three Codzee hooks.
+After turning review on finish on, also say: Codex runs a plugin's hooks only after you approve them. If you haven't
+approved the three Codzee hooks yet: in the Codex CLI, type `/hooks` and approve them; in the ChatGPT desktop app, use
+the Review hooks button when it appears, or Settings > Hooks where your version has it (if it has neither, approve them
+once in the Codex CLI: both use the same settings). Then start a new chat: a chat that was already open doesn't run them.
 Codex asks again when an update changes them.
+
+The setting is kept for the repository, so it also applies in its git worktrees (where the ChatGPT desktop app runs tasks).

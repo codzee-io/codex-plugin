@@ -9,6 +9,8 @@ lowest to fix (default: `major`, which means critical and major). A word that is
 
 1. Call the Codzee `get_review` tool with `path`, and the review ID if one was given. Without an ID it returns this
    repository's latest review. This does not use a review. If it reports an error, show it and stop.
+   If `status` is `failed`, say the review failed and show `message`; there is nothing to fix, but never say the code
+   has no issues. If it is still running, say `$codzee:fix` in a minute will get it. Stop in both cases.
 2. If no severity was given and the review has only minor findings, don't stop there:
    - Say that there are no critical or major findings, and how many minor ones there are. Don't say the code is fine.
    - List each one: `file:line`, the category and what is wrong, in one line. Put security ones first.
