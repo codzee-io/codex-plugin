@@ -112,6 +112,18 @@ test("a $codzee:fix task uses no review, and Codex isn't asked to announce one",
 test("a $codzee:fix chip from the ChatGPT app counts as a fix too", async (t) => {
   const s = await setup(t);
   const chip = "[$codzee:fix](<C:\\Users\\me\\.codex\\plugins\\codzee\\skills\\fix\\SKILL.md>) minor";
+  // As the app sent it in a real chat: after an escaped space.
+  const s2 = await setup(t);
+  assert.equal((await s2.run("prompt", { prompt: "&#x20;[$codzee:fix](<C:\\Users\\me\\.codex\\plugins\\cache\\codzee\\codzee\\1.1.0\\skills\\fix\\SKILL.md>) " })).out, "");
+  s2.edit("fixed");
+  await s2.patch();
+  assert.equal((await s2.run("stop")).out, "");
+  assert.equal(s2.codzee.started().length, 0);
+  // Other escaped or invisible characters before it count as nothing too.
+  for (const before of ["&#x20;&#x20;", "&nbsp;", "&#9;", "​"]) {
+    const s3 = await setup(t);
+    assert.equal((await s3.run("prompt", { prompt: `${before}[$codzee:fix](<x>)` })).out, "", before);
+  }
   assert.equal((await s.run("prompt", { prompt: chip })).out, "");
   s.edit("fixed");
   await s.patch();
