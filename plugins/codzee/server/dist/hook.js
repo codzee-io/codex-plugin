@@ -122,7 +122,7 @@ function safeOrigin(value, fallback) {
 var API_URL = safeOrigin(process.env.CODZEE_API_URL, DEFAULT_API);
 var WEB_URL = safeOrigin(process.env.CODZEE_WEB_URL, DEFAULT_WEB);
 var CLIENT = "codex";
-var VERSION = "1.1.1";
+var VERSION = "1.1.2";
 
 // src/changes.js
 import { execFile } from "node:child_process";
@@ -1062,6 +1062,7 @@ function finishMessage(review, what, usageText, { outside = 0 } = {}) {
 // src/hook-text.js
 var COMING_LINE = "Codzee is reviewing these changes now. The findings appear below in about a minute.";
 var COMING = `Codzee review on finish is on for this repository. If you create, change or delete any file of this repository in this task, end your final answer with this line, as it is: "${COMING_LINE}" If you change no file, don't write it.`;
+var FIXING = `This task is a Codzee fix: Codzee doesn't review it. Don't write "${COMING_LINE}", nor anything else that says a review is running.`;
 
 // src/hook.js
 var WAIT_MS = Math.min(Number(process.env.CODZEE_FINISH_WAIT_MS) || 12e4, 17e4);
@@ -1125,7 +1126,8 @@ async function main() {
       saveTurn(session, { ...baseline(start ?? await snapshot(cwd)), edited: false, ranBash: false, fixing, noRemoteSaid: running?.noRemoteSaid, startedAt: Date.now() });
     }
     const reviewing = keep ? !running.fixing : !fixing;
-    if (reviewing && !noReviewsLeft(token) && await hasRemote(repo)) await new Promise((r) => process.stdout.write(COMING, r));
+    const out = !reviewing ? FIXING : !noReviewsLeft(token) && await hasRemote(repo) ? COMING : "";
+    if (out) await new Promise((r) => process.stdout.write(out, r));
     return;
   }
   const turn = getTurn(session);
