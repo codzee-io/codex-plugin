@@ -20,15 +20,17 @@ const config = (text) => {
   fs.writeFileSync(path.join(process.env.CODEX_HOME, "config.toml"), text);
 };
 
-test("from not approved, to approved, to working; never asked again once they run", () => {
-  assert.equal(hooksState(), "unknown"); // no Codex config yet
+test("asked until the hooks of this version have run; never again after that", () => {
+  assert.equal(hooksState(), "not_confirmed"); // no Codex config yet
   config(`model = "x"\n\n${trusted("stop")}`);
   assert.equal(hooksState(), "not_approved");
-  assert.match(HOOKS_NEXT_STEP.not_approved, /\/hooks.*new chat/s);
+  assert.match(HOOKS_NEXT_STEP.not_approved, /Trust all.*\/hooks.*new chat/s);
   config(`model = "x"\r\n\r\n${["user_prompt_submit", "post_tool_use", "stop"].map(trusted).join("\n").replace(/\n/g, "\r\n")}`);
-  assert.equal(hooksState(), "approved");
+  // Trusted in Codex's config, but that may be the trust of an earlier version: not proof.
+  assert.equal(hooksState(), "not_confirmed");
+  assert.match(HOOKS_NEXT_STEP.not_confirmed, /after each update.*Trust all/s);
   markHooksRan("prompt", VERSION);
-  assert.equal(hooksState(), "approved"); // the end-of-task hook hasn't run yet
+  assert.equal(hooksState(), "not_confirmed"); // the end-of-task hook hasn't run yet
   markHooksRan("stop", VERSION);
   assert.equal(hooksState(), "working");
   assert.equal(HOOKS_NEXT_STEP.working, undefined);

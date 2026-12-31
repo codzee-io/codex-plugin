@@ -31,7 +31,7 @@ Both are off by default, because each review uses one of the monthly editor revi
 
 While review on finish is on, the settings include `hooks`: whether Codex runs the Codzee hooks it needs.
 - `working`: say nothing about hooks.
-- `approved`, `not_approved` or `unknown`: show `hooks_next_step` once, as it is. Don't add other approval steps.
+- `not_approved` or `not_confirmed`: show `hooks_next_step` once, as it is. Don't leave it out and don't add other steps.
 Never tell the user to approve the hooks or to start a new chat when `hooks` is `working` or missing.
 
 The setting is kept for the repository, so it also applies in its git worktrees (where the ChatGPT desktop app runs tasks).

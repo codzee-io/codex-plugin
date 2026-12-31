@@ -1,11 +1,12 @@
-// Whether Codex runs the Codzee hooks, so settings ask for approval only when it is needed.
+// Whether Codex runs the Codzee hooks, so settings ask to trust them only while that is needed.
 //
-//   working       a Codzee hook of this plugin version has run: nothing to do
-//   approved      Codex's config trusts all three hooks, but none has run yet
-//   not_approved  Codex's config is readable and doesn't trust all three
-//   unknown       Codex's config couldn't be read
+//   working        the hooks of this plugin version have run (a task started and ended): nothing to do
+//   not_approved   Codex's config doesn't trust all three hooks
+//   not_confirmed  they haven't run in this version yet. Codex's config may still hold the trust
+//                  given to an earlier version: after an update Codex asks for it again and runs
+//                  nothing until then, so a saved trust alone proves nothing.
 //
-// Only reads Codex's config file on this computer; nothing is sent anywhere.
+// Only reads files on this computer; nothing is sent anywhere.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -43,19 +44,21 @@ function trusts(config, key) {
 
 export function hooksState() {
   const config = codexConfig();
-  // Codex's own record wins: trust can be taken back, or asked again after an update.
+  // Trust taken back or turned off: asked again, even if the hooks ran before.
   if (config !== null && !EVENTS.every((e) => trusts(config, KEY(e)))) return "not_approved";
   const seen = getHooksSeen();
   if (seen?.version === VERSION && seen.events?.prompt && seen.events?.stop) return "working";
-  return config === null ? "unknown" : "approved";
+  return "not_confirmed";
 }
+
+const TRUST_STEPS =
+  "In the ChatGPT desktop app, open Codzee's settings in the app's plugins, click Trust all and check the three hooks are on; " +
+  "in the Codex CLI, type /hooks and trust them (either one is enough: both use the same settings). Then start a new chat.";
 
 export const HOOKS_NEXT_STEP = {
   working: undefined,
-  approved:
-    "The hooks are approved. They run in chats started after the approval: if you approved them during this chat, start a new chat.",
-  not_approved:
-    "Codex runs the three Codzee hooks only after you approve them. In the Codex CLI type /hooks and approve them; in the ChatGPT desktop app open Codzee's settings in the app's plugins and approve its hooks there (approving them in either one is enough: both use the same settings). Then start a new chat.",
-  unknown:
-    "If you haven't approved the three Codzee hooks yet, approve them (/hooks in the Codex CLI), then start a new chat.",
+  not_approved: `Codex runs the three Codzee hooks only after you trust them. ${TRUST_STEPS}`,
+  not_confirmed:
+    `The Codzee hooks haven't run in this version yet. Codex asks to trust them again after each update, and runs none until then. ` +
+    `If you haven't since the update: ${TRUST_STEPS} This note goes away after the first task in which they run.`,
 };
