@@ -64,8 +64,8 @@ Both can be set for one repository or `everywhere` (a repository's own setting w
   reviews the files that task changed **once**, including any commits Codex made, and shows a short list: one line per
   finding. Codex ends its answer with a line saying the review is running, since the findings arrive about
   a minute after it answers. `$codzee:show` shows the full details, and `$codzee:fix` fixes them; neither uses
-  a review. Never after each edit, never for changes you made before the task, never for a branch switch or pull, never
-  twice for the same changes.
+  a review. Never after each edit, never for changes you made before the task, never for a branch switch or pull,
+  never for the fixes `$codzee:fix` makes, never twice for the same changes.
 
 Settings made for a repository also apply in its git worktrees, where the ChatGPT desktop app runs tasks.
 

@@ -1023,6 +1023,7 @@ var COMING = `Codzee review on finish is on for this repository. If you create, 
 // src/hook.js
 var WAIT_MS = Math.min(Number(process.env.CODZEE_FINISH_WAIT_MS) || 12e4, 17e4);
 var EDIT_TOOLS = /* @__PURE__ */ new Set(["apply_patch"]);
+var FIX_COMMAND = /(^|\s|\[)\$codzee:fix\b/;
 async function readStdin() {
   let data = "";
   for await (const chunk of process.stdin) data += chunk;
@@ -1057,8 +1058,10 @@ async function main() {
   if (event === "prompt") {
     const running = getTurn(session);
     const keep = running && running.root === repo.root && running.files && (running.edited || running.ranBash);
-    if (!keep) saveTurn(session, { ...baseline(await snapshot(cwd)), edited: false, ranBash: false, startedAt: Date.now() });
-    if (!noReviewsLeft(token)) await new Promise((r) => process.stdout.write(COMING, r));
+    const fixing = FIX_COMMAND.test(String(input.prompt ?? ""));
+    if (!keep) saveTurn(session, { ...baseline(await snapshot(cwd)), edited: false, ranBash: false, fixing, startedAt: Date.now() });
+    else if (fixing && !running.fixing) saveTurn(session, { ...running, fixing });
+    if (!fixing && !noReviewsLeft(token)) await new Promise((r) => process.stdout.write(COMING, r));
     return;
   }
   const turn = getTurn(session);
@@ -1071,11 +1074,11 @@ async function main() {
     saveTurn(session, turn);
     return;
   }
-  if (event !== "stop" || input.stop_hook_active) return;
+  if (event !== "stop") return;
   if (!turn.edited && !turn.ranBash) return;
   const task = await changedByTask(cwd, turn, turn.startedAt ?? turn.at ?? Date.now());
   saveTurn(session, { ...baseline(task.now), edited: false, ranBash: false, startedAt: Date.now() });
-  if (task.unknownStart || task.paths.length === 0) return;
+  if (turn.fixing || task.unknownStart || task.paths.length === 0) return;
   const scope = task.committed ? "all" : "uncommitted";
   const what = task.committed ? "this task's changes and commits" : "this task's changes";
   let result;

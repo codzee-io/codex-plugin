@@ -94,6 +94,29 @@ test("Codex isn't asked to announce a review while the account has no reviews le
   assert.equal((await s.prompt()).out, COMING);
 });
 
+test("a $codzee:fix task uses no review, and Codex isn't asked to announce one", async (t) => {
+  const s = await setup(t);
+  assert.equal((await s.run("prompt", { prompt: "$codzee:fix minor" })).out, "");
+  s.edit("fixed");
+  await s.patch();
+  assert.equal((await s.run("stop")).out, "");
+  assert.equal(s.codzee.started().length, 0);
+  // The fix's changes are the start of the next task, not reviewed with it.
+  assert.equal((await s.prompt()).out, COMING);
+  write(s.root, "other.js", "next task\n");
+  await s.patch();
+  await s.run("stop");
+  assert.deepEqual(s.codzee.started()[0].body.files.map((x) => x.path), ["other.js"]);
+});
+
+test("a stop another hook blocked is still reviewed: the task may have changed more", async (t) => {
+  const s = await setup(t);
+  await s.prompt();
+  s.edit("two!");
+  await s.patch();
+  assert.match((await s.run("stop", { stop_hook_active: true })).message, /^Codzee found/);
+});
+
 test("a change made by a shell command and committed is reviewed with its commit", async (t) => {
   const s = await setup(t, { review: done([]) });
   await s.run("prompt");
